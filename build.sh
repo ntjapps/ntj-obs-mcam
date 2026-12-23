@@ -12,7 +12,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
 what=${1:-all}
 base_image=ubuntu:26.04
-linux_image=ntj-obs-mcam-linux:1
+linux_image=ntj-obs-mcam-linux:2
 windows_image=ntj-obs-mcam-windows:2
 wine_image=ntj-obs-mcam-wine:1
 caps=(--memory=1500m --memory-swap=1500m --cpus=2)

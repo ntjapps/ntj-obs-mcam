@@ -56,7 +56,8 @@ What `build.sh linux` does, in an Ubuntu 26.04 container (OBS 32.1.0 packages):
 
 1. Builds with `-Wall -Wextra -Werror`.
 2. Runs the unit tests (address checks, answer validation, decisions, switching, HTTP parser, HTTP client against a local test server, poller thread).
-3. Runs `tests/headless_test.cpp`: the built `.so` is loaded into a real libobs under Xvfb (video and audio threads running) and driven against `tests/fake_phone.py`. The Browser, Media and NDI sources of OBS are not in that image, so the test registers stand-ins with the same ids. They record the settings they are created with and report a picture after a delay.
+3. Runs `tests/headless_test.cpp`: the built `.so` is loaded into a real libobs under Xvfb (video and audio threads running) and driven against `tests/fake_phone.py`. Instead of the Browser, Media and NDI sources of OBS, the test registers stand-ins with the same ids. They record the settings they are created with and report a picture after a delay.
+4. Runs `tests/srt_test.cpp`: the plugin with OBS's real Media Source and a real SRT stream from ffmpeg. The picture must arrive, follow a new size, a switch to WebRTC and back, and come back after 3 seconds without the phone.
 
 What `build.sh windows` does, in a mingw-w64 container:
 
@@ -103,10 +104,10 @@ Without the installer, for example for a portable OBS: unpack `ntj-obs-mcam-wind
 
 ## Limits
 
-- Untested on Windows and in a real OBS with the real Browser, Media and DistroAV sources. The keys of those sources were taken from their source code (OBS 33.0.3, DistroAV `main`). The Linux test uses stand-ins for them.
+- Untested on Windows, with a real phone, and with the real Browser Source. On Linux it was tested with the real Media Source (OBS 32.1.0, part of `build.sh`) and, by hand on 2026-12-24, with DistroAV 6.1.1 and NDI 6.4: full NDI and NDI HX3 from the app's own sending code, 480p to 1080p, each with its picture in under a second.
 - libobs does not allow a composite source to have the audio flag. The audio of the child reaches the mix, but this source has no fader or mute button of its own in the audio mixer. Use the volume of the scene item or the child, or hide the source.
 - A Browser Source gives no sign that the video plays. WebRTC counts as having a picture 1.5 seconds after the child is created.
-- The SRT settings (`fflags=nobuffer`, 0.5 s probing) were tried with FFmpeg on one PC: 720p at 5 Mbps showed its first picture after 0.9 seconds, and the delay did not grow in 12 seconds. They have not been tried in OBS with a phone on Wi-Fi. Raise the latency on the phone if the picture breaks up.
+- The SRT settings (`fflags=nobuffer`, 0.5 s probing) were tried on one PC only: the first picture came after about 1 second in FFmpeg and 2 seconds in OBS, and the delay did not grow in 12 seconds. They have not been tried with a phone on Wi-Fi. Raise the latency on the phone if the picture breaks up.
 - Two plugin sources with the same SRT port cannot both receive. The phone sends SRT to one receiver only.
 - A name is resolved to an IPv4 address only. An IPv6 address can be typed in brackets.
 - The source keeps asking the phone while it exists, also when it is not shown. For SRT this keeps this PC as the receiver of the phone. Remove the source or close OBS to free the place; the phone drops a receiver after 5 seconds of silence.

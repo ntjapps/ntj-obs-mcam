@@ -32,4 +32,13 @@ timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
   /out/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so \
   /out/linux/ntj-obs-mcam/data \
   "$port"
+
+echo "== SRT test: OBS's real Media Source and a real stream"
+timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
+  "$work/build/srt_test" \
+  /out/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so \
+  /out/linux/ntj-obs-mcam/data \
+  "$port" \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so \
+  /usr/share/obs/obs-plugins/obs-ffmpeg
 rm -rf "$work"

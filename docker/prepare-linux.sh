@@ -5,7 +5,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends \
   build-essential cmake ninja-build pkg-config ca-certificates \
-  libobs-dev obs-plugins \
+  libobs-dev obs-studio \
   python3 xvfb xauth libgl1-mesa-dri libegl-mesa0 libglx-mesa0 ffmpeg
 apt-get clean
 rm -rf /var/lib/apt/lists/*

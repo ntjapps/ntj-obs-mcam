@@ -84,4 +84,8 @@ if(NTJ_BUILD_HEADLESS_TEST)
   target_compile_options(headless_test PRIVATE -Wall -Wextra)
   find_library(X11_LIBRARY X11 REQUIRED)
   target_link_libraries(headless_test PRIVATE mcam_core obs_for_plugin ${X11_LIBRARY})
+
+  add_executable(srt_test tests/srt_test.cpp)
+  target_compile_options(srt_test PRIVATE -Wall -Wextra)
+  target_link_libraries(srt_test PRIVATE mcam_core obs_for_plugin ${X11_LIBRARY})
 endif()
