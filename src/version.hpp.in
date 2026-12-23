@@ -1,0 +1,2 @@
+#pragma once
+#define NTJ_OBS_MCAM_VERSION "@PROJECT_VERSION@"

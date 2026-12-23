@@ -1,0 +1,637 @@
+// Loads the built plugin into a real libobs (no user interface) and drives it
+// against the fake phone in tests/fake_phone.py.
+//
+// The Browser, Media and NDI sources of OBS are not in the Linux test image,
+// so this program registers stand-ins with the same ids. They record the
+// settings they are created with, and say they have a picture only a while
+// after they are created. Everything else is the real libobs: the plugin
+// source, its private children, the active-child handling, the video thread
+// that ticks the source and the audio thread that mixes it.
+//
+// usage: headless_test <plugin.so> <plugin data dir> <fake phone port>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../src/decision.hpp"
+#include "../src/http.hpp"
+
+// Xlib defines macros such as Bool and None, so it comes after our own headers.
+#include <obs-nix-platform.h>
+#include <obs.h>
+#include <util/base.h>
+#include <util/bmem.h>
+#include <util/platform.h>
+#include <X11/Xlib.h>
+
+using mcam::now_ms;
+
+static int g_pass = 0, g_fail = 0;
+static void note(const char *fmt, ...)
+{
+	if (!*fmt)
+		return;
+	va_list args;
+	va_start(args, fmt);
+	std::vprintf(fmt, args);
+	va_end(args);
+}
+#define CHECK(cond, ...)                                                          \
+	do {                                                                      \
+		if (cond) {                                                       \
+			g_pass++;                                                 \
+		} else {                                                          \
+			g_fail++;                                                 \
+			std::printf("FAIL line %d: %s  ", __LINE__, #cond);       \
+			note("" __VA_ARGS__);                              \
+			std::printf("\n");                                        \
+		}                                                                 \
+	} while (0)
+
+static void step(const char *s)
+{
+	std::printf("--- %s\n", s);
+	std::fflush(stdout);
+}
+
+// ------------------------------------------------------------------ stand-ins
+
+struct Event {
+	int64_t t;
+	bool created;
+	std::string id;
+	std::string json;
+};
+static std::mutex g_mx;
+static std::vector<Event> g_events;
+
+struct Stub {
+	obs_source_t *src = nullptr;
+	std::string id;
+	int64_t born = 0;
+	int ready_after_ms = 0;
+	int width = 0, height = 0;
+	std::atomic<bool> run{true};
+	std::thread audio;
+};
+
+static const char *stub_name(void *) { return "stub"; }
+
+static void *stub_create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *s = new Stub;
+	s->src = source;
+	s->id = obs_source_get_id(source);
+	s->born = now_ms();
+	if (s->id == "browser_source") {
+		s->width = (int)obs_data_get_int(settings, "width");
+		s->height = (int)obs_data_get_int(settings, "height");
+	} else {
+		s->ready_after_ms = s->id == "ffmpeg_source" ? 1500 : 300;
+	}
+	{
+		std::lock_guard<std::mutex> lk(g_mx);
+		g_events.push_back({s->born, true, s->id, obs_data_get_json(settings)});
+	}
+	s->audio = std::thread([s] {
+		std::vector<float> l(480, 0.25f), r(480, 0.25f);
+		uint64_t ts = os_gettime_ns();
+		while (s->run) {
+			obs_source_audio a = {};
+			a.data[0] = (const uint8_t *)l.data();
+			a.data[1] = (const uint8_t *)r.data();
+			a.frames = 480;
+			a.speakers = SPEAKERS_STEREO;
+			a.format = AUDIO_FORMAT_FLOAT_PLANAR;
+			a.samples_per_sec = 48000;
+			a.timestamp = ts;
+			obs_source_output_audio(s->src, &a);
+			ts += 10000000;
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+	});
+	return s;
+}
+
+static void stub_destroy(void *data)
+{
+	auto *s = (Stub *)data;
+	s->run = false;
+	s->audio.join();
+	{
+		std::lock_guard<std::mutex> lk(g_mx);
+		g_events.push_back({now_ms(), false, s->id, ""});
+	}
+	delete s;
+}
+
+static uint32_t stub_size(void *data, bool w)
+{
+	auto *s = (Stub *)data;
+	if (s->id == "browser_source")
+		return (uint32_t)(w ? s->width : s->height);
+	if (now_ms() - s->born < s->ready_after_ms)
+		return 0;
+	return w ? 1280 : 720;
+}
+static uint32_t stub_w(void *d) { return stub_size(d, true); }
+static uint32_t stub_h(void *d) { return stub_size(d, false); }
+
+static void register_stub(const char *id)
+{
+	obs_source_info info = {};
+	info.id = id;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW;
+	info.get_name = stub_name;
+	info.create = stub_create;
+	info.destroy = stub_destroy;
+	info.get_width = stub_w;
+	info.get_height = stub_h;
+	info.video_render = [](void *, gs_effect_t *) {};
+	obs_register_source(&info);
+}
+
+static int count_events(const char *id, bool created)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	int n = 0;
+	for (auto &e : g_events) {
+		if (e.id == id && e.created == created)
+			n++;
+	}
+	return n;
+}
+static int alive(const char *id) { return count_events(id, true) - count_events(id, false); }
+static int alive_all() { return alive("browser_source") + alive("ffmpeg_source") + alive("ndi_source"); }
+static size_t mark()
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	return g_events.size();
+}
+// first event after `from` of this kind, or nullptr
+static bool find_event(size_t from, const char *id, bool created, Event &out)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	for (size_t i = from; i < g_events.size(); i++) {
+		if (g_events[i].id == id && g_events[i].created == created) {
+			out = g_events[i];
+			return true;
+		}
+	}
+	return false;
+}
+static int64_t event_index(size_t from, const char *id, bool created)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	for (size_t i = from; i < g_events.size(); i++) {
+		if (g_events[i].id == id && g_events[i].created == created)
+			return (int64_t)i;
+	}
+	return -1;
+}
+
+static bool wait_until(const std::function<bool()> &f, int timeout_ms)
+{
+	int64_t end = now_ms() + timeout_ms;
+	while (now_ms() < end) {
+		if (f())
+			return true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	return f();
+}
+
+// -------------------------------------------------------------------- audio
+
+static std::atomic<float> g_peak{0};
+static void raw_audio(void *, size_t, struct audio_data *d)
+{
+	if (!d->data[0])
+		return;
+	const float *p = (const float *)d->data[0];
+	float peak = g_peak;
+	for (uint32_t i = 0; i < d->frames; i++)
+		peak = std::fmax(peak, std::fabs(p[i]));
+	g_peak = peak;
+}
+
+// -------------------------------------------------------------- fake phone
+
+static int g_phone_port = 0;
+
+static std::string phone_post(const char *path, const std::string &body)
+{
+	static std::atomic<bool> never{false};
+	mcam::HttpResult r = mcam::http_post("127.0.0.1", g_phone_port, "127.0.0.1", path, "application/json", body,
+					     mcam::HttpLimits(), never);
+	return r.ok ? r.body : std::string();
+}
+static void phone(const std::string &json)
+{
+	phone_post("/__set", json);
+}
+
+static obs_data_t *phone_log()
+{
+	// http_post only posts, so the fake phone serves its log on POST too
+	std::string body = phone_post("/__log", "{}");
+	return obs_data_create_from_json(body.c_str());
+}
+
+// -------------------------------------------------------------------- misc
+
+static std::string status_of(obs_source_t *s)
+{
+	obs_properties_t *p = obs_source_properties(s);
+	obs_property_t *prop = obs_properties_get(p, "status");
+	std::string r = prop ? obs_property_description(prop) : "";
+	obs_properties_destroy(p);
+	return r;
+}
+
+static void log_handler(int level, const char *fmt, va_list args, void *)
+{
+	char buf[2048];
+	vsnprintf(buf, sizeof(buf), fmt, args);
+	if (level <= LOG_WARNING || std::string(buf).find("ntj-obs-mcam") != std::string::npos)
+		std::printf("    [obs] %s\n", buf);
+}
+
+static std::string setting(const std::string &json, const char *key)
+{
+	obs_data_t *d = obs_data_create_from_json(json.c_str());
+	std::string v = obs_data_get_string(d, key);
+	obs_data_release(d);
+	return v;
+}
+static int64_t setting_int(const std::string &json, const char *key)
+{
+	obs_data_t *d = obs_data_create_from_json(json.c_str());
+	int64_t v = obs_data_get_int(d, key);
+	obs_data_release(d);
+	return v;
+}
+static bool setting_bool(const std::string &json, const char *key)
+{
+	obs_data_t *d = obs_data_create_from_json(json.c_str());
+	bool v = obs_data_get_bool(d, key);
+	obs_data_release(d);
+	return v;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc != 4) {
+		std::printf("usage: headless_test <plugin.so> <plugin data dir> <fake phone port>\n");
+		return 2;
+	}
+	const char *plugin_path = argv[1];
+	const char *plugin_data = argv[2];
+	g_phone_port = std::atoi(argv[3]);
+	const std::string phone_addr = "127.0.0.1:" + std::to_string(g_phone_port);
+
+	base_set_log_handler(log_handler, nullptr);
+	step("start libobs with video and audio");
+	CHECK(obs_startup("en-US", nullptr, nullptr));
+
+	Display *dpy = XOpenDisplay(nullptr);
+	CHECK(dpy != nullptr, "no X display");
+	obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
+	obs_set_nix_platform_display(dpy);
+
+	obs_video_info ovi = {};
+	ovi.graphics_module = "libobs-opengl";
+	ovi.fps_num = 30;
+	ovi.fps_den = 1;
+	ovi.base_width = ovi.output_width = 640;
+	ovi.base_height = ovi.output_height = 360;
+	ovi.output_format = VIDEO_FORMAT_NV12;
+	ovi.gpu_conversion = true;
+	ovi.colorspace = VIDEO_CS_709;
+	ovi.range = VIDEO_RANGE_PARTIAL;
+	ovi.scale_type = OBS_SCALE_BILINEAR;
+	int vr = obs_reset_video(&ovi);
+	CHECK(vr == OBS_VIDEO_SUCCESS, "obs_reset_video returned %d", vr);
+	if (vr != OBS_VIDEO_SUCCESS) {
+		std::printf("cannot start the video thread; the switching test cannot run\n");
+		return 1;
+	}
+	obs_audio_info oai = {};
+	oai.samples_per_sec = 48000;
+	oai.speakers = SPEAKERS_STEREO;
+	CHECK(obs_reset_audio(&oai));
+	obs_add_raw_audio_callback(0, nullptr, raw_audio, nullptr);
+
+	register_stub("browser_source");
+	register_stub("ffmpeg_source");
+
+	step("load the plugin");
+	obs_module_t *module = nullptr;
+	int mr = obs_open_module(&module, plugin_path, plugin_data);
+	CHECK(mr == MODULE_SUCCESS, "obs_open_module returned %d", mr);
+	if (mr != MODULE_SUCCESS)
+		return 1;
+	CHECK(obs_init_module(module));
+	CHECK(std::string(obs_source_get_display_name("ntj_mcam_source") ? obs_source_get_display_name("ntj_mcam_source") : "") ==
+	      "NTJ MCam Phone");
+
+	phone("{\"mode\":\"normal\",\"live\":true,\"protocol\":\"webrtc\",\"width\":1280,\"height\":720}");
+
+	step("create the source");
+	obs_data_t *settings = obs_data_create();
+	obs_data_set_string(settings, "host", phone_addr.c_str());
+	obs_data_set_int(settings, "srt_port", 9999);
+	obs_source_t *src = obs_source_create("ntj_mcam_source", "mcam", settings, nullptr);
+	obs_data_release(settings);
+	CHECK(src != nullptr);
+	obs_set_output_source(0, src);
+
+	step("WebRTC: a Browser Source with the phone's address");
+	CHECK(wait_until([] { return alive("browser_source") == 1; }, 4000));
+	{
+		Event e;
+		CHECK(find_event(0, "browser_source", true, e));
+		CHECK(setting(e.json, "url") == "http://" + phone_addr + "/", "url was %s", setting(e.json, "url").c_str());
+		CHECK(setting_int(e.json, "width") == 1280 && setting_int(e.json, "height") == 720);
+		CHECK(!setting_bool(e.json, "shutdown") && !setting_bool(e.json, "restart_when_active"));
+		CHECK(setting_bool(e.json, "reroute_audio"));
+	}
+	CHECK(alive("ffmpeg_source") == 0 && alive("ndi_source") == 0);
+	CHECK(wait_until([&] { return status_of(src) == "WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+
+	step("audio of the child comes out of the plugin source");
+	CHECK(wait_until([] { return g_peak > 0.2f; }, 4000), "peak %f", (double)g_peak.load());
+
+	step("the phone sees one request a second with the SRT port");
+	std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+	{
+		obs_data_t *log = phone_log();
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		size_t n = obs_data_array_count(arr);
+		CHECK(n >= 4 && n <= 8, "%zu requests in about 6 s", n);
+		bool all_ok = n > 0;
+		double first = 0, last = 0;
+		for (size_t i = 0; i < n; i++) {
+			obs_data_t *item = obs_data_array_item(arr, i);
+			if (obs_data_get_int(item, "srtPort") != 9999 ||
+			    std::string(obs_data_get_string(item, "contentType")) != "application/json" ||
+			    std::string(obs_data_get_string(item, "host")) != phone_addr)
+				all_ok = false;
+			if (i == 0)
+				first = obs_data_get_double(item, "t");
+			last = obs_data_get_double(item, "t");
+			obs_data_release(item);
+		}
+		CHECK(all_ok, "a request had a wrong srtPort, Content-Type or Host");
+		double avg = n > 1 ? (last - first) / (double)(n - 1) : 0;
+		CHECK(avg > 0.95 && avg < 1.1, "average gap %.3f s", avg);
+		obs_data_array_release(arr);
+		obs_data_array_t *ref = obs_data_get_array(log, "refused");
+		CHECK(obs_data_array_count(ref) == 0, "the phone refused %zu requests", obs_data_array_count(ref));
+		obs_data_array_release(ref);
+		obs_data_release(log);
+	}
+
+	step("switch to SRT: the Browser Source stays until the new picture is there");
+	size_t m = mark();
+	phone("{\"protocol\":\"srt\",\"srt\":{\"latencyMs\":200,\"toYou\":true}}");
+	CHECK(wait_until([&] { return alive("ffmpeg_source") == 1; }, 3500));
+	Event created, gone;
+	CHECK(find_event(m, "ffmpeg_source", true, created));
+	CHECK(setting(created.json, "input") == "srt://0.0.0.0:9999?mode=listener&latency=200000", "input %s",
+	      setting(created.json, "input").c_str());
+	CHECK(setting(created.json, "input_format") == "mpegts");
+	CHECK(!setting_bool(created.json, "restart_on_activate") && !setting_bool(created.json, "close_when_inactive"));
+	CHECK(!setting_bool(created.json, "is_local_file") && setting_int(created.json, "buffering_mb") == 1);
+	CHECK(alive("browser_source") == 1, "old child went too early");
+	std::this_thread::sleep_for(std::chrono::milliseconds(800));
+	CHECK(alive("browser_source") == 1, "old child went before the new one had a picture");
+	CHECK(wait_until([] { return alive("browser_source") == 0; }, 3000));
+	CHECK(find_event(m, "browser_source", false, gone));
+	CHECK(gone.t - created.t >= 1400 && gone.t - created.t <= 2400, "overlap %lld ms", (long long)(gone.t - created.t));
+	CHECK(wait_until([&] { return status_of(src) == "SRT, 1280 x 720, 200 ms"; }, 2000), "status '%s'", status_of(src).c_str());
+	g_peak = 0;
+	CHECK(wait_until([] { return g_peak > 0.2f; }, 3000), "no audio after the switch");
+
+	step("a changed SRT port: the old listener is closed before the new one opens");
+	m = mark();
+	settings = obs_data_create();
+	obs_data_set_string(settings, "host", phone_addr.c_str());
+	obs_data_set_int(settings, "srt_port", 10000);
+	obs_source_update(src, settings);
+	obs_data_release(settings);
+	CHECK(wait_until([&] { return event_index(m, "ffmpeg_source", true) >= 0; }, 3000));
+	{
+		int64_t d = event_index(m, "ffmpeg_source", false);
+		int64_t c = event_index(m, "ffmpeg_source", true);
+		CHECK(d >= 0 && c >= 0 && d < c, "destroy at %lld, create at %lld", (long long)d, (long long)c);
+		Event e;
+		find_event(m, "ffmpeg_source", true, e);
+		CHECK(setting(e.json, "input") == "srt://0.0.0.0:10000?mode=listener&latency=200000");
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	{
+		obs_data_t *log = phone_log();
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		size_t n = obs_data_array_count(arr);
+		obs_data_t *item = obs_data_array_item(arr, n - 1);
+		CHECK(obs_data_get_int(item, "srtPort") == 10000, "phone saw port %lld", (long long)obs_data_get_int(item, "srtPort"));
+		obs_data_release(item);
+		obs_data_array_release(arr);
+		obs_data_release(log);
+	}
+	CHECK(alive("ffmpeg_source") == 1);
+	settings = obs_data_create();
+	obs_data_set_string(settings, "host", phone_addr.c_str());
+	obs_data_set_int(settings, "srt_port", 9999);
+	obs_source_update(src, settings);
+	obs_data_release(settings);
+	CHECK(wait_until([&] { return alive("ffmpeg_source") == 1 && count_events("ffmpeg_source", true) == 3; }, 3000));
+
+	step("NDI without DistroAV: nothing is shown and the status says why");
+	phone("{\"protocol\":\"ndi\",\"ndi\":{\"source\":\"FAKE-PHONE (NTJ MCam)\"}}");
+	CHECK(wait_until([&] { return status_of(src) == "DistroAV is not installed"; }, 3000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
+
+	step("NDI with DistroAV");
+	register_stub("ndi_source");
+	m = mark();
+	CHECK(wait_until([&] { return alive("ndi_source") == 1; }, 3000));
+	{
+		Event e;
+		CHECK(find_event(m, "ndi_source", true, e));
+		CHECK(setting(e.json, "ndi_source_name") == "FAKE-PHONE (NTJ MCam)");
+		CHECK(setting_int(e.json, "latency") == 2 && setting_int(e.json, "ndi_behavior") == 0);
+	}
+	CHECK(wait_until([&] { return status_of(src) == "NDI, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+
+	step("SRT sent to another PC: nothing is shown");
+	phone("{\"protocol\":\"srt\",\"srt\":{\"toYou\":false}}");
+	CHECK(wait_until([&] { return status_of(src) == "SRT is sent to another PC"; }, 3000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
+	phone("{\"srt\":{\"toYou\":true}}");
+	CHECK(wait_until([] { return alive("ffmpeg_source") == 1; }, 3000));
+
+	step("not live: nothing is shown, then live again");
+	phone("{\"live\":false,\"protocol\":\"webrtc\"}");
+	CHECK(wait_until([&] { return status_of(src) == "Phone is not live"; }, 3000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([] { return alive_all() == 0; }, 1000));
+	phone("{\"live\":true}");
+	CHECK(wait_until([] { return alive("browser_source") == 1; }, 3500));
+
+	step("one lost answer does not blank the picture");
+	int created_before = count_events("browser_source", true);
+	int gone_before = count_events("browser_source", false);
+	phone("{\"mode\":\"close\"}");
+	std::this_thread::sleep_for(std::chrono::milliseconds(1800));
+	phone("{\"mode\":\"normal\"}");
+	std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+	CHECK(alive("browser_source") == 1);
+	CHECK(count_events("browser_source", true) == created_before && count_events("browser_source", false) == gone_before,
+	      "the child was recreated");
+
+	step("a silent phone: still shown after 3 s, gone after 5 s");
+	{
+		int64_t t0 = now_ms();
+		phone("{\"mode\":\"silent\"}");
+		std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+		CHECK(alive("browser_source") == 1, "gone too early");
+		CHECK(wait_until([] { return alive("browser_source") == 0; }, 4000));
+		int64_t dt = now_ms() - t0;
+		CHECK(dt >= 3500 && dt <= 6300, "gone after %lld ms", (long long)dt);
+		CHECK(wait_until([&] { return status_of(src) == "Phone not reachable"; }, 1500), "status '%s'", status_of(src).c_str());
+	}
+	phone("{\"mode\":\"normal\"}");
+	CHECK(wait_until([] { return alive("browser_source") == 1; }, 4000));
+
+	step("a phone that closes the connection");
+	phone("{\"mode\":\"close\"}");
+	CHECK(wait_until([] { return alive("browser_source") == 0; }, 7000));
+	CHECK(wait_until([&] { return status_of(src) == "Phone not reachable"; }, 1500));
+	phone("{\"mode\":\"normal\"}");
+	CHECK(wait_until([] { return alive("browser_source") == 1; }, 4000));
+
+	step("answers that are wrong in some way");
+	struct Case {
+		const char *mode;
+		const char *status;
+	};
+	const Case cases[] = {{"wrong_app", "Not an NTJ MCam phone"},
+			      {"wrong_api", "Phone uses another API version"},
+			      {"html", "Phone sent invalid data"},
+			      {"bad_json", "Phone sent invalid data"},
+			      {"huge", "Phone not reachable"},
+			      {"forbidden", "Phone refused the request"}};
+	for (const Case &c : cases) {
+		phone(std::string("{\"mode\":\"") + c.mode + "\"}");
+		CHECK(wait_until([] { return alive("browser_source") == 0; }, 7000), "mode %s: child still there", c.mode);
+		CHECK(wait_until([&] { return status_of(src) == c.status; }, 3000), "mode %s: status '%s'", c.mode,
+		      status_of(src).c_str());
+	}
+	phone("{\"mode\":\"normal\"}");
+	CHECK(wait_until([] { return alive("browser_source") == 1; }, 4000));
+
+	step("a typed name is resolved: the phone sees an IP address and the Browser Source gets it too");
+	{
+		obs_data_t *log0 = phone_log();
+		obs_data_array_t *r0 = obs_data_get_array(log0, "refused");
+		size_t refused_before = obs_data_array_count(r0);
+		obs_data_array_release(r0);
+		obs_data_release(log0);
+		size_t m2 = mark();
+		// an update with the same values must not disturb anything
+		settings = obs_data_create();
+		obs_data_set_string(settings, "host", phone_addr.c_str());
+		obs_data_set_int(settings, "srt_port", 9999);
+		obs_source_update(src, settings);
+		obs_data_release(settings);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		CHECK(alive("browser_source") == 1 && event_index(m2, "browser_source", true) < 0 &&
+		      event_index(m2, "browser_source", false) < 0, "a no-op update recreated the child");
+		settings = obs_data_create();
+		obs_data_set_string(settings, "host", ("localhost:" + std::to_string(g_phone_port)).c_str());
+		obs_data_set_int(settings, "srt_port", 9999);
+		obs_source_update(src, settings);
+		obs_data_release(settings);
+		CHECK(wait_until([] { return alive("browser_source") == 1; }, 4000));
+		std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+		CHECK(alive("browser_source") == 1);
+		{
+			Event e;
+			CHECK(find_event(m2, "browser_source", true, e));
+			CHECK(setting(e.json, "url") == "http://" + phone_addr + "/", "url %s", setting(e.json, "url").c_str());
+		}
+		CHECK(status_of(src) == "WebRTC, 1280 x 720", "status '%s'", status_of(src).c_str());
+		obs_data_t *log1 = phone_log();
+		obs_data_array_t *r1 = obs_data_get_array(log1, "refused");
+		CHECK(obs_data_array_count(r1) == refused_before, "the phone refused a request with a name in Host");
+		obs_data_array_t *rec = obs_data_get_array(log1, "receiver");
+		obs_data_t *last = obs_data_array_item(rec, obs_data_array_count(rec) - 1);
+		CHECK(std::string(obs_data_get_string(last, "host")) == "127.0.0.1:" + std::to_string(g_phone_port), "Host was %s",
+		      obs_data_get_string(last, "host"));
+		obs_data_release(last);
+		obs_data_array_release(rec);
+		obs_data_array_release(r1);
+		obs_data_release(log1);
+	}
+
+	step("a wrong phone address");
+	settings = obs_data_create();
+	obs_data_set_string(settings, "host", "bad host/path");
+	obs_data_set_int(settings, "srt_port", 9999);
+	obs_source_update(src, settings);
+	obs_data_release(settings);
+	CHECK(wait_until([&] { return status_of(src) == "Phone address is not valid"; }, 2000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([] { return alive_all() == 0; }, 2000));
+	settings = obs_data_create();
+	obs_data_set_string(settings, "host", phone_addr.c_str());
+	obs_data_set_int(settings, "srt_port", 9999);
+	obs_source_update(src, settings);
+	obs_data_release(settings);
+	CHECK(wait_until([] { return alive("browser_source") == 1; }, 4000));
+
+	step("removing the source ends the thread at once, even in the middle of a request");
+	phone("{\"mode\":\"silent\"}");
+	std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+	size_t calls_before;
+	{
+		obs_data_t *log = phone_log();
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		calls_before = obs_data_array_count(arr);
+		obs_data_array_release(arr);
+		obs_data_release(log);
+	}
+	int64_t t0 = now_ms();
+	obs_set_output_source(0, nullptr);
+	obs_source_release(src);
+	int64_t took = now_ms() - t0;
+	CHECK(took < 500, "destroy took %lld ms", (long long)took);
+	CHECK(wait_until([] { return alive_all() == 0; }, 2000), "children left: %d", alive_all());
+	std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+	{
+		obs_data_t *log = phone_log();
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		size_t n = obs_data_array_count(arr);
+		CHECK(n <= calls_before + 1, "the phone was asked again after the source was gone (%zu -> %zu)", calls_before, n);
+		obs_data_array_release(arr);
+		obs_data_release(log);
+	}
+
+	step("shut libobs down");
+	obs_remove_raw_audio_callback(0, raw_audio, nullptr);
+	obs_shutdown();
+	long leaks = bnum_allocs();
+	CHECK(leaks == 0, "libobs reports %ld leaked allocations", leaks);
+	XCloseDisplay(dpy);
+
+	std::printf("%d checks passed, %d failed\n", g_pass, g_fail);
+	return g_fail ? 1 : 0;
+}

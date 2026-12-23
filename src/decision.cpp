@@ -1,0 +1,559 @@
+#include "decision.hpp"
+
+#include <chrono>
+
+namespace mcam {
+
+int64_t now_ms()
+{
+	using namespace std::chrono;
+	return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+RawValue RawValue::boolean(bool v)
+{
+	RawValue r;
+	r.type = Type::Bool;
+	r.b = v;
+	return r;
+}
+
+RawValue RawValue::integer(int64_t v)
+{
+	RawValue r;
+	r.type = Type::Int;
+	r.i = v;
+	return r;
+}
+
+RawValue RawValue::real(double v)
+{
+	RawValue r;
+	r.type = Type::Double;
+	r.d = v;
+	return r;
+}
+
+RawValue RawValue::string(const std::string &v)
+{
+	RawValue r;
+	r.type = Type::String;
+	r.s = v;
+	return r;
+}
+
+RawValue RawValue::object()
+{
+	RawValue r;
+	r.type = Type::Object;
+	return r;
+}
+
+RawValue RawValue::null()
+{
+	RawValue r;
+	r.type = Type::Null;
+	return r;
+}
+
+// ---------------------------------------------------------------- validation
+
+static bool int_in_range(const RawValue &v, int64_t lo, int64_t hi, int &out)
+{
+	if (v.type != RawValue::Type::Int || v.i < lo || v.i > hi)
+		return false;
+	out = static_cast<int>(v.i);
+	return true;
+}
+
+static bool clean_text(const std::string &s, size_t max_len)
+{
+	if (s.empty() || s.size() > max_len)
+		return false;
+	for (unsigned char c : s) {
+		if (c < 0x20 || c == 0x7f)
+			return false;
+	}
+	return true;
+}
+
+ValidationResult validate_status(const RawStatus &raw)
+{
+	ValidationResult res;
+	auto fail = [&](Failure f) {
+		res.failure = f;
+		res.status = PhoneStatus();
+		return res;
+	};
+
+	if (raw.app.type != RawValue::Type::String || raw.app.s != "ntj-mcam")
+		return fail(Failure::NotMcam);
+	if (raw.api.type != RawValue::Type::Int || raw.api.i != kApiVersion)
+		return fail(Failure::WrongApi);
+
+	PhoneStatus st;
+	if (raw.live.type != RawValue::Type::Bool)
+		return fail(Failure::Invalid);
+	st.live = raw.live.b;
+
+	if (raw.protocol.type != RawValue::Type::String)
+		return fail(Failure::Invalid);
+	if (raw.protocol.s == "webrtc")
+		st.protocol = Protocol::WebRtc;
+	else if (raw.protocol.s == "srt")
+		st.protocol = Protocol::Srt;
+	else if (raw.protocol.s == "ndi")
+		st.protocol = Protocol::Ndi;
+	else
+		return fail(Failure::Invalid);
+
+	if (!int_in_range(raw.width, 1, kMaxSize, st.width) || !int_in_range(raw.height, 1, kMaxSize, st.height))
+		return fail(Failure::Invalid);
+
+	if (st.protocol == Protocol::Srt) {
+		if (raw.srt.type != RawValue::Type::Object)
+			return fail(Failure::Invalid);
+		if (!int_in_range(raw.srt_latency_ms, 0, kMaxLatencyMs, st.srt_latency_ms))
+			return fail(Failure::Invalid);
+		if (raw.srt_to_you.type != RawValue::Type::Bool)
+			return fail(Failure::Invalid);
+		st.srt_to_you = raw.srt_to_you.b;
+	}
+
+	if (st.protocol == Protocol::Ndi && st.live) {
+		if (raw.ndi.type != RawValue::Type::Object || raw.ndi_source.type != RawValue::Type::String)
+			return fail(Failure::Invalid);
+		if (!clean_text(raw.ndi_source.s, kMaxNdiNameLength))
+			return fail(Failure::Invalid);
+		st.ndi_source = raw.ndi_source.s;
+	}
+
+	res.status = st;
+	return res;
+}
+
+// ------------------------------------------------------------------- address
+
+static bool is_alnum(char c)
+{
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static bool valid_hostname(const std::string &h)
+{
+	if (h.empty() || h.size() > 253)
+		return false;
+	size_t start = 0;
+	for (;;) {
+		size_t dot = h.find('.', start);
+		size_t end = dot == std::string::npos ? h.size() : dot;
+		size_t len = end - start;
+		if (len == 0 || len > 63)
+			return false;
+		if (h[start] == '-' || h[end - 1] == '-')
+			return false;
+		for (size_t i = start; i < end; i++) {
+			if (!is_alnum(h[i]) && h[i] != '-')
+				return false;
+		}
+		if (dot == std::string::npos)
+			break;
+		start = dot + 1;
+	}
+	return true;
+}
+
+static bool valid_ipv6(const std::string &h)
+{
+	if (h.size() < 2 || h.size() > 45)
+		return false;
+	int colons = 0;
+	for (char c : h) {
+		if (c == ':')
+			colons++;
+		else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.'))
+			return false;
+	}
+	return colons >= 2;
+}
+
+static bool parse_port(const std::string &s, int &out)
+{
+	if (s.empty() || s.size() > 5)
+		return false;
+	int v = 0;
+	for (char c : s) {
+		if (c < '0' || c > '9')
+			return false;
+		v = v * 10 + (c - '0');
+	}
+	if (v < 1 || v > 65535)
+		return false;
+	out = v;
+	return true;
+}
+
+static bool is_ipv4_literal(const std::string &h)
+{
+	int groups = 0;
+	size_t i = 0;
+	while (i <= h.size()) {
+		size_t j = i;
+		int v = 0;
+		while (j < h.size() && h[j] >= '0' && h[j] <= '9' && j - i < 4) {
+			v = v * 10 + (h[j] - '0');
+			j++;
+		}
+		if (j == i || j - i > 3 || v > 255)
+			return false;
+		groups++;
+		if (j == h.size())
+			break;
+		if (h[j] != '.')
+			return false;
+		i = j + 1;
+	}
+	return groups == 4;
+}
+
+bool PhoneAddress::is_ip() const
+{
+	return ipv6 || is_ipv4_literal(host);
+}
+
+std::string PhoneAddress::host_for_url() const
+{
+	return ipv6 ? "[" + host + "]" : host;
+}
+
+std::string PhoneAddress::authority() const
+{
+	return host_for_url() + ":" + std::to_string(port);
+}
+
+std::optional<PhoneAddress> parse_address(const std::string &text)
+{
+	size_t b = 0, e = text.size();
+	while (b < e && (text[b] == ' ' || text[b] == '\t'))
+		b++;
+	while (e > b && (text[e - 1] == ' ' || text[e - 1] == '\t'))
+		e--;
+	std::string t = text.substr(b, e - b);
+	if (t.empty())
+		return std::nullopt;
+
+	PhoneAddress a;
+	std::string port_text;
+	if (t[0] == '[') {
+		size_t close = t.find(']');
+		if (close == std::string::npos)
+			return std::nullopt;
+		a.host = t.substr(1, close - 1);
+		if (!valid_ipv6(a.host))
+			return std::nullopt;
+		a.ipv6 = true;
+		std::string rest = t.substr(close + 1);
+		if (!rest.empty()) {
+			if (rest[0] != ':')
+				return std::nullopt;
+			port_text = rest.substr(1);
+			if (!parse_port(port_text, a.port))
+				return std::nullopt;
+		}
+		return a;
+	}
+
+	size_t colon = t.find(':');
+	if (colon != std::string::npos) {
+		if (t.find(':', colon + 1) != std::string::npos)
+			return std::nullopt;
+		a.host = t.substr(0, colon);
+		if (!parse_port(t.substr(colon + 1), a.port))
+			return std::nullopt;
+	} else {
+		a.host = t;
+	}
+	if (!valid_hostname(a.host))
+		return std::nullopt;
+	return a;
+}
+
+// ------------------------------------------------------------------ settings
+
+Setting Setting::string(const std::string &key, const std::string &value)
+{
+	Setting s;
+	s.key = key;
+	s.type = Type::String;
+	s.str = value;
+	return s;
+}
+
+Setting Setting::integer(const std::string &key, int64_t value)
+{
+	Setting s;
+	s.key = key;
+	s.type = Type::Int;
+	s.num = value;
+	return s;
+}
+
+Setting Setting::boolean(const std::string &key, bool value)
+{
+	Setting s;
+	s.key = key;
+	s.type = Type::Bool;
+	s.num = value ? 1 : 0;
+	return s;
+}
+
+bool Setting::operator==(const Setting &o) const
+{
+	return key == o.key && type == o.type && str == o.str && num == o.num;
+}
+
+bool ChildSpec::operator==(const ChildSpec &o) const
+{
+	return protocol == o.protocol && source_id == o.source_id && settings == o.settings;
+}
+
+// ------------------------------------------------------------------ decision
+
+static ChildSpec webrtc_child(const PhoneAddress &addr, const PhoneStatus &st)
+{
+	ChildSpec c;
+	c.protocol = Protocol::WebRtc;
+	c.source_id = "browser_source";
+	c.settings = {
+		Setting::boolean("is_local_file", false),
+		Setting::string("url", "http://" + addr.authority() + "/"),
+		Setting::integer("width", st.width),
+		Setting::integer("height", st.height),
+		Setting::boolean("shutdown", false),
+		Setting::boolean("restart_when_active", false),
+		Setting::boolean("reroute_audio", true),
+	};
+	return c;
+}
+
+static ChildSpec srt_child(int srt_port, const PhoneStatus &st)
+{
+	ChildSpec c;
+	c.protocol = Protocol::Srt;
+	c.source_id = "ffmpeg_source";
+	std::string url = "srt://0.0.0.0:" + std::to_string(srt_port) +
+			  "?mode=listener&latency=" + std::to_string(static_cast<int64_t>(st.srt_latency_ms) * 1000);
+	c.settings = {
+		Setting::boolean("is_local_file", false),
+		Setting::string("input", url),
+		Setting::string("input_format", "mpegts"),
+		Setting::string("ffmpeg_options", "fflags=nobuffer probesize=500000 analyzeduration=500000"),
+		Setting::integer("buffering_mb", 1),
+		Setting::integer("reconnect_delay_sec", 1),
+		Setting::boolean("restart_on_activate", false),
+		Setting::boolean("close_when_inactive", false),
+		Setting::boolean("clear_on_media_end", true),
+		Setting::boolean("looping", false),
+		Setting::boolean("hw_decode", false),
+		Setting::boolean("seekable", false),
+		Setting::boolean("log_changes", false),
+	};
+	return c;
+}
+
+static ChildSpec ndi_child(const PhoneStatus &st)
+{
+	ChildSpec c;
+	c.protocol = Protocol::Ndi;
+	c.source_id = "ndi_source";
+	c.settings = {
+		Setting::string("ndi_source_name", st.ndi_source),
+		Setting::integer("ndi_bw_mode", 0),       // highest quality
+		Setting::integer("latency", 2),           // lowest latency
+		Setting::integer("ndi_behavior", 0),      // keep the receiver running when hidden
+		Setting::integer("ndi_behavior_timeout", 1), // keep the last picture
+		Setting::boolean("ndi_audio", true),
+	};
+	return c;
+}
+
+static const char *failure_text(Failure f)
+{
+	switch (f) {
+	case Failure::Unresolved:
+		return "Cannot find the phone address";
+	case Failure::Refused:
+		return "Phone refused the request";
+	case Failure::NotMcam:
+		return "Not an NTJ MCam phone";
+	case Failure::WrongApi:
+		return "Phone uses another API version";
+	case Failure::Invalid:
+		return "Phone sent invalid data";
+	case Failure::Unreachable:
+	case Failure::None:
+	default:
+		return "Phone not reachable";
+	}
+}
+
+Decision decide(const Settings &settings, const Observation &obs, int64_t now, const Availability &avail)
+{
+	Decision d;
+
+	if (settings.address.find_first_not_of(" \t") == std::string::npos) {
+		d.status = "Enter the phone address";
+		return d;
+	}
+	auto addr = parse_address(settings.address);
+	if (!addr) {
+		d.status = "Phone address is not valid";
+		return d;
+	}
+	if (settings.srt_port < 1 || settings.srt_port > 65535) {
+		d.status = "SRT port is not valid";
+		return d;
+	}
+
+	if (!obs.last_ok || now - obs.last_ok_ms > kGoneAfterMs) {
+		d.status = failure_text(obs.last_failure);
+		return d;
+	}
+
+	// The phone only accepts an IP address in the Host header, so a typed name is
+	// replaced by the address that the poller found for it.
+	if (!addr->is_ip()) {
+		if (obs.resolved_ip.empty()) {
+			d.status = failure_text(Failure::Unresolved);
+			return d;
+		}
+		addr->host = obs.resolved_ip;
+	}
+
+	const PhoneStatus &st = *obs.last_ok;
+	d.width = st.width;
+	d.height = st.height;
+	if (!st.live) {
+		d.status = "Phone is not live";
+		return d;
+	}
+
+	std::string size = std::to_string(st.width) + " x " + std::to_string(st.height);
+	switch (st.protocol) {
+	case Protocol::WebRtc:
+		if (!avail.browser) {
+			d.status = "Browser Source is not available";
+			return d;
+		}
+		d.status = "WebRTC, " + size;
+		d.child = webrtc_child(*addr, st);
+		break;
+	case Protocol::Srt:
+		if (!avail.media) {
+			d.status = "Media Source is not available";
+			return d;
+		}
+		if (!st.srt_to_you) {
+			d.status = "SRT is sent to another PC";
+			return d;
+		}
+		d.status = "SRT, " + size + ", " + std::to_string(st.srt_latency_ms) + " ms";
+		d.child = srt_child(settings.srt_port, st);
+		break;
+	case Protocol::Ndi:
+		if (!avail.ndi) {
+			d.status = "DistroAV is not installed";
+			return d;
+		}
+		d.status = "NDI, " + size;
+		d.child = ndi_child(st);
+		break;
+	}
+	return d;
+}
+
+bool child_ready(Protocol protocol, int width, int height, int64_t age_ms)
+{
+	if (width <= 0 || height <= 0)
+		return false;
+	if (protocol == Protocol::WebRtc)
+		return age_ms >= kWebRtcSettleMs;
+	return true;
+}
+
+// ------------------------------------------------------------------ switcher
+
+static bool exclusive(const ChildSpec &a, const ChildSpec &b)
+{
+	// Two SRT listeners cannot hold the same port, so the old one must go first.
+	return a.protocol == Protocol::Srt && b.protocol == Protocol::Srt;
+}
+
+SwitchOps Switcher::tick(const std::optional<ChildSpec> &want, int64_t now, bool pending_ready)
+{
+	SwitchOps ops;
+
+	if (!want) {
+		if (pending_) {
+			ops.drop_pending = true;
+			pending_.reset();
+		}
+		if (current_) {
+			ops.drop_current = true;
+			current_.reset();
+		}
+		last_tried_.reset();
+		return ops;
+	}
+
+	if (pending_ && !(*pending_ == *want)) {
+		ops.drop_pending = true;
+		pending_.reset();
+	}
+
+	if (pending_) {
+		if (pending_ready || now - pending_since_ >= kSwitchTimeoutMs) {
+			ops.promote = true;
+			current_ = pending_;
+			pending_.reset();
+		}
+		return ops;
+	}
+
+	if (current_ && *current_ == *want)
+		return ops;
+
+	if (last_tried_ && *last_tried_ == *want && now < retry_at_)
+		return ops;
+
+	if (current_ && exclusive(*current_, *want)) {
+		ops.drop_current = true;
+		current_.reset();
+	}
+
+	ops.create = true;
+	ops.spec = *want;
+	last_tried_ = *want;
+	retry_at_ = 0;
+	pending_ = *want;
+	pending_since_ = now;
+	created_as_current_ = false;
+	if (!current_) {
+		ops.promote = true;
+		current_ = pending_;
+		pending_.reset();
+		created_as_current_ = true;
+	}
+	return ops;
+}
+
+void Switcher::creation_failed(int64_t now)
+{
+	retry_at_ = now + kRetryAfterFailureMs;
+	pending_.reset();
+	if (created_as_current_)
+		current_.reset();
+	created_as_current_ = false;
+}
+
+} // namespace mcam

@@ -1,0 +1,343 @@
+#include <obs-module.h>
+#include <util/platform.h>
+
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <mutex>
+
+#include "decision.hpp"
+#include "http.hpp"
+#include "phone_client.hpp"
+#include "poller.hpp"
+
+namespace {
+
+constexpr const char *kSourceId = "ntj_mcam_source";
+constexpr const char *kHost = "host";
+constexpr const char *kSrtPort = "srt_port";
+constexpr const char *kStatus = "status";
+constexpr const char *kRefresh = "refresh";
+constexpr int64_t kStepIntervalMs = 100;
+constexpr int kFallbackWidth = 1280;
+constexpr int kFallbackHeight = 720;
+
+struct McamSource {
+	obs_source_t *self = nullptr;
+	std::unique_ptr<mcam::Poller> poller;
+
+	// `lock` guards what other threads read: the children, the status and the size.
+	std::mutex lock;
+	obs_source_t *current = nullptr;
+	obs_source_t *pending = nullptr;
+	std::string status = "Phone not reachable";
+	int hint_width = 0;
+	int hint_height = 0;
+
+	// Only the tick thread touches these.
+	mcam::Switcher switcher;
+	std::atomic<int64_t> last_step_ms{0};
+	std::string logged_status;
+};
+
+const char *text(const char *key, const char *fallback)
+{
+	const char *t = obs_module_text(key);
+	return (!t || std::strcmp(t, key) == 0) ? fallback : t;
+}
+
+obs_source_t *ref_current(McamSource *s)
+{
+	std::lock_guard<std::mutex> lk(s->lock);
+	return s->current ? obs_source_get_ref(s->current) : nullptr;
+}
+
+mcam::Availability availability()
+{
+	mcam::Availability a;
+	a.browser = obs_get_source_output_flags("browser_source") != 0;
+	a.media = obs_get_source_output_flags("ffmpeg_source") != 0;
+	a.ndi = obs_get_source_output_flags("ndi_source") != 0;
+	return a;
+}
+
+obs_source_t *create_child(const mcam::ChildSpec &spec)
+{
+	obs_data_t *settings = obs_data_create();
+	for (const mcam::Setting &st : spec.settings) {
+		switch (st.type) {
+		case mcam::Setting::Type::String:
+			obs_data_set_string(settings, st.key.c_str(), st.str.c_str());
+			break;
+		case mcam::Setting::Type::Int:
+			obs_data_set_int(settings, st.key.c_str(), st.num);
+			break;
+		case mcam::Setting::Type::Bool:
+			obs_data_set_bool(settings, st.key.c_str(), st.num != 0);
+			break;
+		}
+	}
+	obs_source_t *child = obs_source_create_private(spec.source_id.c_str(), "NTJ MCam child", settings);
+	obs_data_release(settings);
+	return child;
+}
+
+void drop_child(McamSource *s, obs_source_t *&slot)
+{
+	obs_source_t *c;
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		c = slot;
+		slot = nullptr;
+	}
+	if (c) {
+		obs_source_remove_active_child(s->self, c);
+		obs_source_release(c);
+	}
+}
+
+const char *mcam_get_name(void *)
+{
+	return text("SourceName", "NTJ MCam Phone");
+}
+
+void *mcam_create(obs_data_t *settings, obs_source_t *source);
+void mcam_update(void *data, obs_data_t *settings);
+
+void *mcam_create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *s = new McamSource();
+	s->self = source;
+	s->poller = std::make_unique<mcam::Poller>(mcam::fetch_receiver, mcam::resolve_ipv4);
+	mcam_update(s, settings);
+	return s;
+}
+
+void mcam_destroy(void *data)
+{
+	auto *s = static_cast<McamSource *>(data);
+	if (!s->poller->stop())
+		blog(LOG_WARNING, "[ntj-obs-mcam] the poll thread was still busy and has been let go");
+	drop_child(s, s->pending);
+	drop_child(s, s->current);
+	delete s;
+}
+
+void mcam_update(void *data, obs_data_t *settings)
+{
+	auto *s = static_cast<McamSource *>(data);
+	mcam::Settings cfg;
+	cfg.address = obs_data_get_string(settings, kHost);
+	cfg.srt_port = static_cast<int>(obs_data_get_int(settings, kSrtPort));
+	s->poller->set_settings(cfg);
+	s->last_step_ms = 0;
+}
+
+void mcam_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_string(settings, kHost, "");
+	obs_data_set_default_int(settings, kSrtPort, mcam::kDefaultSrtPort);
+}
+
+std::string current_status(McamSource *s)
+{
+	std::lock_guard<std::mutex> lk(s->lock);
+	return s->status;
+}
+
+bool mcam_refresh_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+	auto *s = static_cast<McamSource *>(data);
+	obs_property_t *p = obs_properties_get(props, kStatus);
+	if (s && p)
+		obs_property_set_description(p, current_status(s).c_str());
+	return true;
+}
+
+obs_properties_t *mcam_properties(void *data)
+{
+	auto *s = static_cast<McamSource *>(data);
+	obs_properties_t *props = obs_properties_create();
+
+	obs_property_t *host = obs_properties_add_text(props, kHost, text("Host", "Phone address"), OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(host, text("Host.Hint", "IP address or name of the phone, with :port if it is not 8080. A name is turned into an IPv4 address."));
+	obs_properties_add_int(props, kSrtPort, text("SrtPort", "SRT port on this PC"), 1, 65535, 1);
+
+	// The label of an info text is its description, so the status goes there.
+	std::string status = s ? current_status(s) : std::string();
+	obs_properties_add_text(props, kStatus, status.c_str(), OBS_TEXT_INFO);
+	obs_properties_add_button2(props, kRefresh, text("Refresh", "Refresh status"), mcam_refresh_clicked, s);
+	return props;
+}
+
+void mcam_tick(void *data, float)
+{
+	auto *s = static_cast<McamSource *>(data);
+	int64_t now = mcam::now_ms();
+	if (s->last_step_ms && now - s->last_step_ms < kStepIntervalMs)
+		return;
+	s->last_step_ms = now;
+
+	mcam::Snapshot snap = s->poller->snapshot();
+	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		s->status = d.status;
+		s->hint_width = d.width;
+		s->hint_height = d.height;
+	}
+	if (d.status != s->logged_status) {
+		s->logged_status = d.status;
+		blog(LOG_INFO, "[ntj-obs-mcam] '%s': %s%s%s", obs_source_get_name(s->self), d.status.c_str(),
+		     snap.last_error.empty() ? "" : " - ", snap.last_error.c_str());
+	}
+
+	bool pending_ready = false;
+	if (s->pending && s->switcher.pending()) {
+		pending_ready = mcam::child_ready(s->switcher.pending()->protocol, static_cast<int>(obs_source_get_width(s->pending)),
+						  static_cast<int>(obs_source_get_height(s->pending)),
+						  now - s->switcher.pending_since());
+	}
+
+	mcam::SwitchOps ops = s->switcher.tick(d.child, now, pending_ready);
+
+	if (ops.drop_pending)
+		drop_child(s, s->pending);
+	if (ops.drop_current)
+		drop_child(s, s->current);
+	if (ops.create) {
+		obs_source_t *child = create_child(ops.spec);
+		if (!child) {
+			blog(LOG_WARNING, "[ntj-obs-mcam] cannot create source '%s'", ops.spec.source_id.c_str());
+			s->switcher.creation_failed(now);
+		} else if (!obs_source_add_active_child(s->self, child)) {
+			obs_source_release(child);
+			s->switcher.creation_failed(now);
+		} else {
+			std::lock_guard<std::mutex> lk(s->lock);
+			s->pending = child;
+		}
+	}
+	if (ops.promote && s->pending) {
+		obs_source_t *old;
+		{
+			std::lock_guard<std::mutex> lk(s->lock);
+			old = s->current;
+			s->current = s->pending;
+			s->pending = nullptr;
+		}
+		if (old) {
+			obs_source_remove_active_child(s->self, old);
+			obs_source_release(old);
+		}
+	}
+}
+
+void mcam_render(void *data, gs_effect_t *)
+{
+	auto *s = static_cast<McamSource *>(data);
+	obs_source_t *c = ref_current(s);
+	if (!c)
+		return;
+	obs_source_video_render(c);
+	obs_source_release(c);
+}
+
+uint32_t mcam_size(McamSource *s, bool width)
+{
+	obs_source_t *c = ref_current(s);
+	uint32_t v = 0;
+	if (c) {
+		v = width ? obs_source_get_width(c) : obs_source_get_height(c);
+		obs_source_release(c);
+	}
+	if (v == 0) {
+		std::lock_guard<std::mutex> lk(s->lock);
+		int hint = width ? s->hint_width : s->hint_height;
+		v = hint > 0 ? static_cast<uint32_t>(hint) : (width ? kFallbackWidth : kFallbackHeight);
+	}
+	return v;
+}
+
+uint32_t mcam_width(void *data)
+{
+	return mcam_size(static_cast<McamSource *>(data), true);
+}
+
+uint32_t mcam_height(void *data)
+{
+	return mcam_size(static_cast<McamSource *>(data), false);
+}
+
+void mcam_enum_active_sources(void *data, obs_source_enum_proc_t cb, void *param)
+{
+	auto *s = static_cast<McamSource *>(data);
+	obs_source_t *kids[2];
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		kids[0] = s->current ? obs_source_get_ref(s->current) : nullptr;
+		kids[1] = s->pending ? obs_source_get_ref(s->pending) : nullptr;
+	}
+	for (obs_source_t *k : kids) {
+		if (!k)
+			continue;
+		cb(s->self, k, param);
+		obs_source_release(k);
+	}
+}
+
+bool mcam_audio_render(void *data, uint64_t *ts_out, struct obs_source_audio_mix *audio, uint32_t mixers,
+		       size_t channels, size_t)
+{
+	auto *s = static_cast<McamSource *>(data);
+	obs_source_t *c = ref_current(s);
+	if (!c)
+		return false;
+
+	bool ok = false;
+	if (!obs_source_audio_pending(c)) {
+		uint64_t ts = obs_source_get_audio_timestamp(c);
+		if (ts) {
+			struct obs_source_audio_mix child_audio;
+			obs_source_get_audio_mix(c, &child_audio);
+			for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++) {
+				if ((mixers & (1u << mix)) == 0)
+					continue;
+				for (size_t ch = 0; ch < channels; ch++) {
+					std::memcpy(audio->output[mix].data[ch], child_audio.output[mix].data[ch],
+						    AUDIO_OUTPUT_FRAMES * sizeof(float));
+				}
+			}
+			*ts_out = ts;
+			ok = true;
+		}
+	}
+	obs_source_release(c);
+	return ok;
+}
+
+} // namespace
+
+void register_mcam_source()
+{
+	struct obs_source_info info = {};
+	info.id = kSourceId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	// libobs does not allow OBS_SOURCE_AUDIO together with OBS_SOURCE_COMPOSITE. The audio of the
+	// child still reaches the mix through audio_render, like the audio of a scene.
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_COMPOSITE | OBS_SOURCE_DO_NOT_DUPLICATE;
+	info.icon_type = OBS_ICON_TYPE_CAMERA;
+	info.get_name = mcam_get_name;
+	info.create = mcam_create;
+	info.destroy = mcam_destroy;
+	info.update = mcam_update;
+	info.get_defaults = mcam_defaults;
+	info.get_properties = mcam_properties;
+	info.video_tick = mcam_tick;
+	info.video_render = mcam_render;
+	info.get_width = mcam_width;
+	info.get_height = mcam_height;
+	info.enum_active_sources = mcam_enum_active_sources;
+	info.audio_render = mcam_audio_render;
+	obs_register_source(&info);
+}

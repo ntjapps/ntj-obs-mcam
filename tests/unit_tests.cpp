@@ -1,0 +1,959 @@
+// Unit tests of everything that needs no libobs.
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+#include "../src/decision.hpp"
+#include "../src/http.hpp"
+#include "../src/poller.hpp"
+#include "check.hpp"
+
+using namespace mcam;
+
+// ---------------------------------------------------------------- helpers
+
+static RawStatus good_raw(const char *protocol = "webrtc")
+{
+	RawStatus r;
+	r.app = RawValue::string("ntj-mcam");
+	r.api = RawValue::integer(1);
+	r.live = RawValue::boolean(true);
+	r.protocol = RawValue::string(protocol);
+	r.width = RawValue::integer(1280);
+	r.height = RawValue::integer(720);
+	r.srt = RawValue::object();
+	r.srt_latency_ms = RawValue::integer(120);
+	r.srt_to_you = RawValue::boolean(true);
+	r.ndi = RawValue::object();
+	r.ndi_source = RawValue::string("PIXEL-8 (NTJ MCam)");
+	return r;
+}
+
+static PhoneStatus status_of(Protocol p, bool live = true)
+{
+	PhoneStatus s;
+	s.live = live;
+	s.protocol = p;
+	s.width = 1280;
+	s.height = 720;
+	s.srt_latency_ms = 120;
+	s.srt_to_you = true;
+	s.ndi_source = "PIXEL-8 (NTJ MCam)";
+	return s;
+}
+
+static Observation seen(const PhoneStatus &s, int64_t at)
+{
+	Observation o;
+	o.last_ok = s;
+	o.last_ok_ms = at;
+	return o;
+}
+
+static const Setting *find(const ChildSpec &c, const char *key)
+{
+	for (const Setting &s : c.settings) {
+		if (s.key == key)
+			return &s;
+	}
+	return nullptr;
+}
+
+static Settings cfg(const char *addr = "192.168.1.20", int srt = 9999)
+{
+	Settings s;
+	s.address = addr;
+	s.srt_port = srt;
+	return s;
+}
+
+// ------------------------------------------------------------------ address
+
+static void test_address()
+{
+	auto a = parse_address("192.168.1.20");
+	CHECK(a && a->host == "192.168.1.20" && a->port == 8080);
+	a = parse_address("  pixel-8.local:9090 ");
+	CHECK(a && a->host == "pixel-8.local" && a->port == 9090);
+	CHECK_STR(a->authority(), "pixel-8.local:9090");
+	a = parse_address("[fe80::1]:8081");
+	CHECK(a && a->ipv6 && a->host == "fe80::1" && a->port == 8081);
+	CHECK_STR(a->authority(), "[fe80::1]:8081");
+	a = parse_address("[::1]");
+	CHECK(a && a->port == 8080);
+
+	const char *bad[] = {"",
+			     "   ",
+			     "host/path",
+			     "host?x=1",
+			     "http://host",
+			     "host:0",
+			     "host:65536",
+			     "host:80a",
+			     "host:",
+			     "ho st",
+			     "host\r\nX: y",
+			     "host#frag",
+			     "user@host",
+			     "::1",
+			     "[::1",
+			     "[::1]x",
+			     "[zz::1]",
+			     "-host",
+			     "host-",
+			     "a..b",
+			     ".host",
+			     "host:80:90",
+			     "h\xc3\xb6st",
+			     "ho_st"};
+	for (const char *b : bad) {
+		CHECK(!parse_address(b));
+	}
+	CHECK(!parse_address(std::string(254, 'a')));
+	CHECK(!parse_address(std::string(64, 'a') + ".com"));
+	CHECK(!parse_address(std::string("a\0b", 3)));
+
+	// the phone wants an IP address in the Host header
+	CHECK(parse_address("192.168.1.20")->is_ip());
+	CHECK(parse_address("[fe80::1]")->is_ip());
+	CHECK(!parse_address("pixel-8.local")->is_ip());
+	CHECK(!parse_address("localhost")->is_ip());
+	CHECK(!parse_address("1.2.3")->is_ip());
+	CHECK(!parse_address("1.2.3.4.5")->is_ip());
+	CHECK(!parse_address("256.1.1.1")->is_ip());
+	CHECK(!parse_address("1.2.3.4a")->is_ip());
+	CHECK(!parse_address("1234.1.1.1")->is_ip());
+}
+
+// --------------------------------------------------------------- validation
+
+static void test_validation()
+{
+	ValidationResult v = validate_status(good_raw());
+	CHECK(v.failure == Failure::None && v.status.live && v.status.protocol == Protocol::WebRtc);
+	CHECK_EQ(v.status.width, 1280);
+
+	v = validate_status(good_raw("srt"));
+	CHECK(v.failure == Failure::None && v.status.srt_latency_ms == 120 && v.status.srt_to_you);
+
+	v = validate_status(good_raw("ndi"));
+	CHECK(v.failure == Failure::None && v.status.ndi_source == "PIXEL-8 (NTJ MCam)");
+
+	{ // other app, no app, app of the wrong type
+		RawStatus r = good_raw();
+		r.app = RawValue::string("other");
+		CHECK(validate_status(r).failure == Failure::NotMcam);
+		r.app = RawValue();
+		CHECK(validate_status(r).failure == Failure::NotMcam);
+		r.app = RawValue::integer(1);
+		CHECK(validate_status(r).failure == Failure::NotMcam);
+	}
+	{ // api
+		RawStatus r = good_raw();
+		r.api = RawValue::integer(2);
+		CHECK(validate_status(r).failure == Failure::WrongApi);
+		r.api = RawValue::string("1");
+		CHECK(validate_status(r).failure == Failure::WrongApi);
+		r.api = RawValue::real(1.0);
+		CHECK(validate_status(r).failure == Failure::WrongApi);
+		r.api = RawValue();
+		CHECK(validate_status(r).failure == Failure::WrongApi);
+	}
+	{ // protocol
+		RawStatus r = good_raw();
+		r.protocol = RawValue::string("rtmp");
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.protocol = RawValue::string("WebRTC");
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.protocol = RawValue::integer(1);
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.protocol = RawValue();
+		CHECK(validate_status(r).failure == Failure::Invalid);
+	}
+	{ // live
+		RawStatus r = good_raw();
+		r.live = RawValue::string("true");
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.live = RawValue::integer(1);
+		CHECK(validate_status(r).failure == Failure::Invalid);
+	}
+	{ // sizes
+		const int64_t bad[] = {0, -1, 7681, 100000, 9223372036854775807LL};
+		for (int64_t b : bad) {
+			RawStatus r = good_raw();
+			r.width = RawValue::integer(b);
+			CHECK(validate_status(r).failure == Failure::Invalid);
+			r = good_raw();
+			r.height = RawValue::integer(b);
+			CHECK(validate_status(r).failure == Failure::Invalid);
+		}
+		RawStatus r = good_raw();
+		r.width = RawValue::integer(7680);
+		r.height = RawValue::integer(1);
+		CHECK(validate_status(r).failure == Failure::None);
+		r.width = RawValue::real(1280.0);
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.width = RawValue::string("1280");
+		CHECK(validate_status(r).failure == Failure::Invalid);
+	}
+	{ // latency
+		RawStatus r = good_raw("srt");
+		r.srt_latency_ms = RawValue::integer(0);
+		CHECK(validate_status(r).failure == Failure::None);
+		r.srt_latency_ms = RawValue::integer(10000);
+		CHECK(validate_status(r).failure == Failure::None);
+		r.srt_latency_ms = RawValue::integer(10001);
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.srt_latency_ms = RawValue::integer(-1);
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.srt_latency_ms = RawValue();
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r = good_raw("srt");
+		r.srt = RawValue();
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r = good_raw("srt");
+		r.srt_to_you = RawValue::integer(1);
+		CHECK(validate_status(r).failure == Failure::Invalid);
+	}
+	{ // an SRT block that is wrong does not matter for WebRTC
+		RawStatus r = good_raw("webrtc");
+		r.srt = RawValue();
+		r.srt_latency_ms = RawValue::integer(-5);
+		CHECK(validate_status(r).failure == Failure::None);
+	}
+	{ // ndi source
+		RawStatus r = good_raw("ndi");
+		r.ndi_source = RawValue::null();
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.ndi_source = RawValue::object(); // libobs reads JSON null as an empty object
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.ndi_source = RawValue::string("");
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.ndi_source = RawValue::string("a\nb");
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.ndi_source = RawValue::string(std::string(257, 'x'));
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		r.ndi_source = RawValue::string(std::string(256, 'x'));
+		CHECK(validate_status(r).failure == Failure::None);
+		r = good_raw("ndi");
+		r.ndi = RawValue();
+		CHECK(validate_status(r).failure == Failure::Invalid);
+		// not live: the name is not needed
+		r = good_raw("ndi");
+		r.live = RawValue::boolean(false);
+		r.ndi_source = RawValue::null();
+		CHECK(validate_status(r).failure == Failure::None);
+	}
+}
+
+// ----------------------------------------------------------------- decision
+
+static void test_decide()
+{
+	Availability all;
+	const int64_t t0 = 100000;
+
+	{ // address and port problems
+		Decision d = decide(cfg(""), Observation(), t0, all);
+		CHECK_STR(d.status, "Enter the phone address");
+		CHECK(!d.child);
+		d = decide(cfg("bad host"), Observation(), t0, all);
+		CHECK_STR(d.status, "Phone address is not valid");
+		d = decide(cfg("1.2.3.4", 0), seen(status_of(Protocol::Srt), t0), t0, all);
+		CHECK_STR(d.status, "SRT port is not valid");
+		CHECK(!d.child);
+	}
+	{ // nothing heard yet, and each kind of failure
+		Decision d = decide(cfg(), Observation(), t0, all);
+		CHECK_STR(d.status, "Phone not reachable");
+		Observation o;
+		o.last_failure = Failure::NotMcam;
+		CHECK_STR(decide(cfg(), o, t0, all).status, "Not an NTJ MCam phone");
+		o.last_failure = Failure::WrongApi;
+		CHECK_STR(decide(cfg(), o, t0, all).status, "Phone uses another API version");
+		o.last_failure = Failure::Invalid;
+		CHECK_STR(decide(cfg(), o, t0, all).status, "Phone sent invalid data");
+		o.last_failure = Failure::Refused;
+		CHECK_STR(decide(cfg(), o, t0, all).status, "Phone refused the request");
+		o.last_failure = Failure::Unresolved;
+		CHECK_STR(decide(cfg(), o, t0, all).status, "Cannot find the phone address");
+	}
+	{ // not live
+		Decision d = decide(cfg(), seen(status_of(Protocol::WebRtc, false), t0), t0 + 10, all);
+		CHECK_STR(d.status, "Phone is not live");
+		CHECK(!d.child);
+		CHECK_EQ(d.width, 1280);
+	}
+	{ // webrtc
+		Decision d = decide(cfg("192.168.1.20:8090"), seen(status_of(Protocol::WebRtc), t0), t0, all);
+		CHECK_STR(d.status, "WebRTC, 1280 x 720");
+		CHECK(d.child.has_value());
+		CHECK_STR(d.child->source_id, "browser_source");
+		CHECK_STR(find(*d.child, "url")->str, "http://192.168.1.20:8090/");
+		CHECK_EQ(find(*d.child, "width")->num, 1280);
+		CHECK_EQ(find(*d.child, "height")->num, 720);
+		CHECK_EQ(find(*d.child, "shutdown")->num, 0);
+		CHECK_EQ(find(*d.child, "restart_when_active")->num, 0);
+		// a typed name: nothing is shown until it is resolved, then the IP address is used
+		Observation named = seen(status_of(Protocol::WebRtc), t0);
+		Decision nd = decide(cfg("pixel-8.local:8090"), named, t0, all);
+		CHECK(!nd.child);
+		CHECK_STR(nd.status, "Cannot find the phone address");
+		named.resolved_ip = "192.168.1.77";
+		nd = decide(cfg("pixel-8.local:8090"), named, t0, all);
+		CHECK_STR(find(*nd.child, "url")->str, "http://192.168.1.77:8090/");
+		// an IP address is used as typed even if something was resolved
+		nd = decide(cfg("192.168.1.20"), named, t0, all);
+		CHECK_STR(find(*nd.child, "url")->str, "http://192.168.1.20:8080/");
+		Decision v6 = decide(cfg("[fe80::1]"), seen(status_of(Protocol::WebRtc), t0), t0, all);
+		CHECK_STR(find(*v6.child, "url")->str, "http://[fe80::1]:8080/");
+	}
+	{ // srt
+		Decision d = decide(cfg("1.2.3.4", 10000), seen(status_of(Protocol::Srt), t0), t0, all);
+		CHECK_STR(d.status, "SRT, 1280 x 720, 120 ms");
+		CHECK_STR(d.child->source_id, "ffmpeg_source");
+		CHECK_STR(find(*d.child, "input")->str, "srt://0.0.0.0:10000?mode=listener&latency=120000");
+		CHECK_STR(find(*d.child, "input_format")->str, "mpegts");
+		CHECK_EQ(find(*d.child, "is_local_file")->num, 0);
+		CHECK_EQ(find(*d.child, "restart_on_activate")->num, 0);
+		CHECK_EQ(find(*d.child, "close_when_inactive")->num, 0);
+		CHECK_EQ(find(*d.child, "buffering_mb")->num, 1);
+		CHECK_EQ(find(*d.child, "reconnect_delay_sec")->num, 1);
+
+		PhoneStatus other = status_of(Protocol::Srt);
+		other.srt_to_you = false;
+		d = decide(cfg(), seen(other, t0), t0, all);
+		CHECK_STR(d.status, "SRT is sent to another PC");
+		CHECK(!d.child);
+
+		PhoneStatus zero = status_of(Protocol::Srt);
+		zero.srt_latency_ms = 0;
+		d = decide(cfg(), seen(zero, t0), t0, all);
+		CHECK_STR(find(*d.child, "input")->str, "srt://0.0.0.0:9999?mode=listener&latency=0");
+		PhoneStatus big = status_of(Protocol::Srt);
+		big.srt_latency_ms = 10000;
+		d = decide(cfg(), seen(big, t0), t0, all);
+		CHECK_STR(find(*d.child, "input")->str, "srt://0.0.0.0:9999?mode=listener&latency=10000000");
+	}
+	{ // ndi
+		Decision d = decide(cfg(), seen(status_of(Protocol::Ndi), t0), t0, all);
+		CHECK_STR(d.status, "NDI, 1280 x 720");
+		CHECK_STR(d.child->source_id, "ndi_source");
+		CHECK_STR(find(*d.child, "ndi_source_name")->str, "PIXEL-8 (NTJ MCam)");
+		CHECK_EQ(find(*d.child, "latency")->num, 2);
+		CHECK_EQ(find(*d.child, "ndi_behavior")->num, 0);
+	}
+	{ // missing source types
+		Availability none;
+		none.browser = none.media = none.ndi = false;
+		Decision d = decide(cfg(), seen(status_of(Protocol::Ndi), t0), t0, none);
+		CHECK_STR(d.status, "DistroAV is not installed");
+		CHECK(!d.child);
+		d = decide(cfg(), seen(status_of(Protocol::WebRtc), t0), t0, none);
+		CHECK_STR(d.status, "Browser Source is not available");
+		CHECK(!d.child);
+		d = decide(cfg(), seen(status_of(Protocol::Srt), t0), t0, none);
+		CHECK_STR(d.status, "Media Source is not available");
+		CHECK(!d.child);
+	}
+	{ // gone after 5 seconds without an answer, not before
+		Observation o = seen(status_of(Protocol::WebRtc), t0);
+		o.last_failure = Failure::Unreachable;
+		CHECK(decide(cfg(), o, t0 + 4999, all).child.has_value());
+		CHECK(decide(cfg(), o, t0 + 5000, all).child.has_value());
+		Decision d = decide(cfg(), o, t0 + 5001, all);
+		CHECK(!d.child);
+		CHECK_STR(d.status, "Phone not reachable");
+		o.last_failure = Failure::Invalid;
+		CHECK_STR(decide(cfg(), o, t0 + 6000, all).status, "Phone sent invalid data");
+	}
+}
+
+static void test_child_equality()
+{
+	Availability all;
+	Decision a = decide(cfg(), seen(status_of(Protocol::WebRtc), 0), 0, all);
+	Decision b = decide(cfg(), seen(status_of(Protocol::WebRtc), 50), 50, all);
+	CHECK(*a.child == *b.child); // a later poll alone changes nothing
+
+	PhoneStatus bigger = status_of(Protocol::WebRtc);
+	bigger.width = 1920;
+	bigger.height = 1080;
+	CHECK(!(*a.child == *decide(cfg(), seen(bigger, 0), 0, all).child));
+	CHECK(!(*a.child == *decide(cfg("10.0.0.2"), seen(status_of(Protocol::WebRtc), 0), 0, all).child));
+
+	// SRT: size is not part of the child, port and latency are
+	Decision s1 = decide(cfg("1.2.3.4", 9999), seen(status_of(Protocol::Srt), 0), 0, all);
+	PhoneStatus srt_big = status_of(Protocol::Srt);
+	srt_big.width = 1920;
+	srt_big.height = 1080;
+	CHECK(*s1.child == *decide(cfg("1.2.3.4", 9999), seen(srt_big, 0), 0, all).child);
+	CHECK(!(*s1.child == *decide(cfg("1.2.3.4", 9998), seen(status_of(Protocol::Srt), 0), 0, all).child));
+	PhoneStatus lat = status_of(Protocol::Srt);
+	lat.srt_latency_ms = 200;
+	CHECK(!(*s1.child == *decide(cfg("1.2.3.4", 9999), seen(lat, 0), 0, all).child));
+
+	Decision n1 = decide(cfg(), seen(status_of(Protocol::Ndi), 0), 0, all);
+	PhoneStatus renamed = status_of(Protocol::Ndi);
+	renamed.ndi_source = "OTHER (NTJ MCam)";
+	CHECK(!(*n1.child == *decide(cfg(), seen(renamed, 0), 0, all).child));
+}
+
+static void test_child_ready()
+{
+	CHECK(!child_ready(Protocol::Srt, 0, 0, 10000));
+	CHECK(child_ready(Protocol::Srt, 1280, 720, 0));
+	CHECK(child_ready(Protocol::Ndi, 1280, 720, 0));
+	CHECK(!child_ready(Protocol::WebRtc, 1280, 720, kWebRtcSettleMs - 1));
+	CHECK(child_ready(Protocol::WebRtc, 1280, 720, kWebRtcSettleMs));
+	CHECK(!child_ready(Protocol::WebRtc, 0, 720, 10000));
+}
+
+// ----------------------------------------------------------------- switcher
+
+static ChildSpec spec(Protocol p, const char *id, const char *key, const char *value)
+{
+	ChildSpec c;
+	c.protocol = p;
+	c.source_id = id;
+	c.settings.push_back(Setting::string(key, value));
+	return c;
+}
+
+static void test_switcher()
+{
+	const ChildSpec web = spec(Protocol::WebRtc, "browser_source", "url", "http://a/");
+	const ChildSpec srt = spec(Protocol::Srt, "ffmpeg_source", "input", "srt://0.0.0.0:9999");
+	const ChildSpec srt2 = spec(Protocol::Srt, "ffmpeg_source", "input", "srt://0.0.0.0:10000");
+	const ChildSpec ndi = spec(Protocol::Ndi, "ndi_source", "ndi_source_name", "X");
+
+	{ // first child goes on screen at once
+		Switcher sw;
+		SwitchOps o = sw.tick(web, 0, false);
+		CHECK(o.create && o.promote && !o.drop_current && !o.drop_pending);
+		CHECK(o.spec == web);
+		CHECK(sw.current() && !sw.pending());
+		o = sw.tick(web, 100, false);
+		CHECK(!o.create && !o.promote && !o.drop_current && !o.drop_pending);
+	}
+	{ // old child stays until the new one is ready
+		Switcher sw;
+		sw.tick(web, 0, false);
+		SwitchOps o = sw.tick(ndi, 1000, false);
+		CHECK(o.create && !o.promote && !o.drop_current);
+		CHECK(sw.current() && *sw.current() == web);
+		CHECK(sw.pending() && *sw.pending() == ndi);
+		o = sw.tick(ndi, 2000, false);
+		CHECK(!o.create && !o.promote);
+		o = sw.tick(ndi, 2500, true);
+		CHECK(o.promote && !o.create);
+		CHECK(*sw.current() == ndi && !sw.pending());
+	}
+	{ // at most 5 seconds
+		Switcher sw;
+		sw.tick(web, 0, false);
+		sw.tick(ndi, 1000, false);
+		SwitchOps o = sw.tick(ndi, 5999, false);
+		CHECK(!o.promote);
+		o = sw.tick(ndi, 6000, false);
+		CHECK(o.promote);
+		CHECK(*sw.current() == ndi);
+	}
+	{ // the wish changes while waiting
+		Switcher sw;
+		sw.tick(web, 0, false);
+		sw.tick(ndi, 1000, false);
+		SwitchOps o = sw.tick(srt, 1500, false);
+		CHECK(o.drop_pending && o.create && !o.promote && !o.drop_current);
+		CHECK(*sw.current() == web && *sw.pending() == srt);
+		// back to the one on screen: the pending one goes, nothing is created
+		o = sw.tick(web, 1600, false);
+		CHECK(o.drop_pending && !o.create && !o.promote);
+		CHECK(*sw.current() == web && !sw.pending());
+	}
+	{ // nothing wanted: everything goes at once
+		Switcher sw;
+		sw.tick(web, 0, false);
+		sw.tick(ndi, 1000, false);
+		SwitchOps o = sw.tick(std::nullopt, 1100, false);
+		CHECK(o.drop_pending && o.drop_current && !o.create);
+		CHECK(!sw.current() && !sw.pending());
+		o = sw.tick(std::nullopt, 1200, false);
+		CHECK(!o.drop_pending && !o.drop_current);
+	}
+	{ // two SRT listeners cannot share a port: old one goes first, no overlap
+		Switcher sw;
+		sw.tick(srt, 0, false);
+		SwitchOps o = sw.tick(srt2, 1000, false);
+		CHECK(o.drop_current && o.create && o.promote);
+		CHECK(*sw.current() == srt2 && !sw.pending());
+	}
+	{ // SRT after something else may overlap
+		Switcher sw;
+		sw.tick(web, 0, false);
+		SwitchOps o = sw.tick(srt, 1000, false);
+		CHECK(!o.drop_current && o.create && !o.promote);
+	}
+	{ // creation fails: no retry for 5 seconds, then again
+		Switcher sw;
+		SwitchOps o = sw.tick(ndi, 0, false);
+		CHECK(o.create && o.promote);
+		sw.creation_failed(0);
+		CHECK(!sw.current() && !sw.pending());
+		o = sw.tick(ndi, 100, false);
+		CHECK(!o.create);
+		o = sw.tick(ndi, 4999, false);
+		CHECK(!o.create);
+		o = sw.tick(ndi, 5000, false);
+		CHECK(o.create);
+	}
+	{ // creation of a pending child fails: the old child stays
+		Switcher sw;
+		sw.tick(web, 0, false);
+		SwitchOps o = sw.tick(ndi, 1000, false);
+		CHECK(o.create && !o.promote);
+		sw.creation_failed(1000);
+		CHECK(sw.current() && *sw.current() == web && !sw.pending());
+		o = sw.tick(web, 1100, false);
+		CHECK(!o.create && !o.drop_current);
+	}
+	{ // a failure does not block a different wish
+		Switcher sw;
+		sw.tick(ndi, 0, false);
+		sw.creation_failed(0);
+		SwitchOps o = sw.tick(web, 10, false);
+		CHECK(o.create);
+	}
+}
+
+// ------------------------------------------------------------- http parsing
+
+static void test_http_parse()
+{
+	ResponseHead h;
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nContent-Le", h) == HeadParse::NeedMore);
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nhello", h) == HeadParse::Ok);
+	CHECK(h.status == 200 && h.has_length && h.content_length == 12);
+	CHECK_EQ(h.head_size, std::strlen("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n"));
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\ncontent-length:   7 \r\n\r\n", h) == HeadParse::Ok && h.content_length == 7);
+	CHECK(parse_response_head("HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\n", h) == HeadParse::Ok);
+	CHECK(h.status == 404 && !h.has_length);
+	CHECK(parse_response_head("HTTP/1.1 200\r\nContent-Length: 1\r\n\r\n", h) == HeadParse::Ok);
+
+	CHECK(parse_response_head("HTTP/2 200 OK\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("garbage garbage garbage\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("HTTP/1.1 2x0 OK\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n", h) == HeadParse::Bad);
+	CHECK(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n", h) == HeadParse::Ok);
+	CHECK(parse_response_head(std::string("HTTP/1.1 200 OK\r\nX: ") + std::string(9000, 'a'), h) == HeadParse::Bad);
+	CHECK(parse_response_head(std::string("HTTP/1.1 200 OK\r\nX: ") + std::string(9000, 'a') + "\r\n\r\n", h) == HeadParse::Bad);
+}
+
+// ------------------------------------------------------- http client + poller
+
+#ifndef _WIN32
+// A throw-away server on 127.0.0.1 for one connection per test.
+struct TestServer {
+	int fd = -1;
+	int port = 0;
+	std::thread thread;
+	std::string received;
+
+	template <typename Fn> explicit TestServer(Fn handler)
+	{
+		fd = socket(AF_INET, SOCK_STREAM, 0);
+		int one = 1;
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+		sockaddr_in a;
+		std::memset(&a, 0, sizeof(a));
+		a.sin_family = AF_INET;
+		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		a.sin_port = 0;
+		bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof(a));
+		listen(fd, 4);
+		socklen_t len = sizeof(a);
+		getsockname(fd, reinterpret_cast<sockaddr *>(&a), &len);
+		port = ntohs(a.sin_port);
+		thread = std::thread([this, handler] {
+			int c = accept(fd, nullptr, nullptr);
+			if (c < 0)
+				return;
+			char buf[4096];
+			ssize_t n = recv(c, buf, sizeof(buf), 0); // the whole small request arrives at once
+			if (n > 0)
+				received.assign(buf, static_cast<size_t>(n));
+			handler(c);
+			close(c);
+		});
+	}
+	~TestServer()
+	{
+		shutdown(fd, SHUT_RDWR); // wakes accept() if nobody connected
+		thread.join();
+		close(fd);
+	}
+};
+
+static void send_all(int c, const std::string &s)
+{
+	size_t off = 0;
+	while (off < s.size()) {
+		ssize_t n = send(c, s.data() + off, s.size() - off, MSG_NOSIGNAL);
+		if (n <= 0)
+			return;
+		off += static_cast<size_t>(n);
+	}
+}
+
+static HttpResult post(int port, const HttpLimits &lim, const std::atomic<bool> &stop, double *seconds = nullptr)
+{
+	auto t0 = std::chrono::steady_clock::now();
+	HttpResult r = http_post("127.0.0.1", port, "127.0.0.1:" + std::to_string(port), "/api/receiver", "application/json",
+				 "{\"srtPort\":9999}", lim, stop);
+	if (seconds)
+		*seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	return r;
+}
+
+static void test_http_client()
+{
+	std::atomic<bool> never{false};
+	HttpLimits lim;
+
+	{ // a normal answer, and the request that the server sees
+		std::string server_saw;
+		TestServer srv([](int c) {
+			send_all(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}");
+		});
+		HttpResult r = post(srv.port, lim, never);
+		CHECK(r.ok && r.status == 200);
+		CHECK_STR(r.body, "{\"ok\":true}");
+		srv.thread.join();
+		srv.thread = std::thread([] {});
+		CHECK(srv.received.find("POST /api/receiver HTTP/1.1\r\n") == 0);
+		CHECK(srv.received.find("Host: 127.0.0.1:" + std::to_string(srv.port) + "\r\n") != std::string::npos);
+		CHECK(srv.received.find("Content-Type: application/json\r\n") != std::string::npos);
+		CHECK(srv.received.find("Content-Length: 16\r\n") != std::string::npos);
+		CHECK(srv.received.find("Connection: close\r\n") != std::string::npos);
+		CHECK(srv.received.size() >= 16 && srv.received.substr(srv.received.size() - 16) == "{\"srtPort\":9999}");
+	}
+	{ // no Content-Length: body runs to the end of the connection
+		TestServer srv([](int c) { send_all(c, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc"); });
+		HttpResult r = post(srv.port, lim, never);
+		CHECK(r.ok && r.body == "abc");
+	}
+	{ // HTTP status other than 200 is reported
+		TestServer srv([](int c) { send_all(c, "HTTP/1.1 415 Unsupported Media Type\r\nContent-Length: 0\r\n\r\n"); });
+		HttpResult r = post(srv.port, lim, never);
+		CHECK(r.ok && r.status == 415);
+	}
+	{ // body larger than the cap, announced
+		TestServer srv([](int c) {
+			send_all(c, "HTTP/1.1 200 OK\r\nContent-Length: 70000\r\n\r\n");
+			send_all(c, std::string(70000, 'x'));
+		});
+		HttpResult r = post(srv.port, lim, never);
+		CHECK(!r.ok);
+		CHECK_STR(r.error, "answer too large");
+	}
+	{ // body larger than the cap, not announced
+		TestServer srv([](int c) {
+			send_all(c, "HTTP/1.1 200 OK\r\n\r\n");
+			for (int i = 0; i < 40; i++)
+				send_all(c, std::string(4096, 'x'));
+		});
+		HttpResult r = post(srv.port, lim, never);
+		CHECK(!r.ok);
+		CHECK_STR(r.error, "answer too large");
+	}
+	{ // answer cut short
+		TestServer srv([](int c) { send_all(c, "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort"); });
+		HttpResult r = post(srv.port, lim, never);
+		CHECK(!r.ok);
+	}
+	{ // chunked is refused
+		TestServer srv([](int c) { send_all(c, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"); });
+		CHECK(!post(srv.port, lim, never).ok);
+	}
+	{ // not HTTP at all
+		TestServer srv([](int c) { send_all(c, "SSH-2.0-OpenSSH_9.6\r\n\r\n"); });
+		CHECK(!post(srv.port, lim, never).ok);
+	}
+	{ // a server that says nothing: read timeout
+		std::atomic<bool> release{false};
+		TestServer srv([&release](int) {
+			for (int i = 0; i < 100 && !release; i++)
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		});
+		HttpLimits quick;
+		quick.read_timeout_ms = 300;
+		double secs = 0;
+		HttpResult r = post(srv.port, quick, never, &secs);
+		release = true;
+		CHECK(!r.ok);
+		CHECK_STR(r.error, "read timed out");
+		CHECK(secs > 0.25 && secs < 0.8);
+	}
+	{ // a server that dribbles bytes: the total time limit holds
+		std::atomic<bool> release{false};
+		TestServer srv([&release](int c) {
+			send_all(c, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n");
+			for (int i = 0; i < 100 && !release; i++) {
+				send_all(c, "x");
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+		});
+		HttpLimits quick;
+		quick.read_timeout_ms = 300;
+		quick.total_timeout_ms = 700;
+		double secs = 0;
+		HttpResult r = post(srv.port, quick, never, &secs);
+		release = true;
+		CHECK(!r.ok);
+		CHECK(secs < 1.2);
+	}
+	{ // stop flag ends a wait at once
+		std::atomic<bool> release{false};
+		std::atomic<bool> stop{false};
+		TestServer srv([&release](int) {
+			for (int i = 0; i < 100 && !release; i++)
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		});
+		std::thread t([&] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			stop = true;
+		});
+		double secs = 0;
+		HttpResult r = post(srv.port, lim, stop, &secs);
+		t.join();
+		release = true;
+		CHECK(!r.ok);
+		CHECK_STR(r.error, "stopped");
+		CHECK(secs < 0.5);
+	}
+	{ // nothing listens on the port
+		int probe = socket(AF_INET, SOCK_STREAM, 0);
+		sockaddr_in a;
+		std::memset(&a, 0, sizeof(a));
+		a.sin_family = AF_INET;
+		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		bind(probe, reinterpret_cast<sockaddr *>(&a), sizeof(a));
+		socklen_t len = sizeof(a);
+		getsockname(probe, reinterpret_cast<sockaddr *>(&a), &len);
+		int port = ntohs(a.sin_port);
+		close(probe);
+		double secs = 0;
+		HttpResult r = post(port, lim, never, &secs);
+		CHECK(!r.ok);
+		CHECK(secs < 1.0);
+	}
+	{ // an address that never answers (TEST-NET-1): connect timeout
+		HttpLimits quick;
+		quick.connect_timeout_ms = 400;
+		HttpResult r = http_post("192.0.2.1", 8080, "192.0.2.1:8080", "/", "application/json", "{}", quick, never);
+		CHECK(!r.ok);
+	}
+}
+#endif
+
+static void test_poller()
+{
+	using clock = std::chrono::steady_clock;
+	{ // polls about once a second, keeps the last good answer
+		std::atomic<int> calls{0};
+		std::vector<double> times;
+		auto t0 = clock::now();
+		std::mutex m;
+		Poller p([&](const Settings &, const PhoneAddress &, const std::atomic<bool> &) {
+			std::lock_guard<std::mutex> lk(m);
+			times.push_back(std::chrono::duration<double>(clock::now() - t0).count());
+			calls++;
+			FetchResult r;
+			if (calls == 2) {
+				r.failure = Failure::Unreachable;
+				r.error = "boom";
+			} else {
+				r.status = status_of(Protocol::Srt);
+			}
+			return r;
+		});
+		p.set_settings(cfg("127.0.0.1"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(2600));
+		Snapshot s = p.snapshot();
+		CHECK(s.obs.last_ok.has_value());
+		CHECK(s.obs.last_ok && s.obs.last_ok->protocol == Protocol::Srt);
+		std::lock_guard<std::mutex> lk(m);
+		CHECK(calls >= 3 && calls <= 4);
+		CHECK(times.size() >= 3 && times[1] - times[0] > 0.9 && times[1] - times[0] < 1.2);
+	}
+	{ // a failed poll keeps the previous answer and records the failure
+		std::atomic<int> calls{0};
+		Poller p([&](const Settings &, const PhoneAddress &, const std::atomic<bool> &) {
+			FetchResult r;
+			if (calls++ == 0)
+				r.status = status_of(Protocol::Ndi);
+			else
+				r.failure = Failure::Invalid;
+			return r;
+		});
+		p.set_settings(cfg("127.0.0.1"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		Snapshot s = p.snapshot();
+		CHECK(s.obs.last_ok && s.obs.last_ok->protocol == Protocol::Ndi);
+		CHECK(s.obs.last_failure == Failure::Invalid);
+	}
+	{ // a typed name is resolved first and the fetch gets the IP address
+		std::mutex m;
+		std::string seen_host;
+		std::atomic<int> lookups{0};
+		std::atomic<bool> resolvable{false};
+		Poller p(
+			[&](const Settings &, const PhoneAddress &a, const std::atomic<bool> &) {
+				std::lock_guard<std::mutex> lk(m);
+				seen_host = a.host;
+				FetchResult r;
+				r.status = status_of(Protocol::WebRtc);
+				return r;
+			},
+			[&](const std::string &name) -> std::optional<std::string> {
+				lookups++;
+				if (name == "pixel.local" && resolvable)
+					return std::string("10.1.2.3");
+				return std::nullopt;
+			});
+		p.set_settings(cfg("pixel.local"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		Snapshot s = p.snapshot();
+		CHECK(s.obs.last_failure == Failure::Unresolved && !s.obs.last_ok && s.obs.resolved_ip.empty());
+		resolvable = true;
+		p.set_settings(cfg("pixel.local:8080")); // changed text: asks again at once
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		s = p.snapshot();
+		CHECK(s.obs.last_ok.has_value() && s.obs.resolved_ip == "10.1.2.3");
+		{
+			std::lock_guard<std::mutex> lk(m);
+			CHECK_STR(seen_host, "10.1.2.3");
+		}
+		// an IP address is not looked up
+		int before = lookups;
+		p.set_settings(cfg("10.9.9.9"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK_EQ(lookups.load(), before);
+		{
+			std::lock_guard<std::mutex> lk(m);
+			CHECK_STR(seen_host, "10.9.9.9");
+		}
+	}
+	{ // no polling without a valid address
+		std::atomic<int> calls{0};
+		Poller p([&](const Settings &, const PhoneAddress &, const std::atomic<bool> &) {
+			calls++;
+			return FetchResult();
+		});
+		p.set_settings(cfg("not valid"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK_EQ(calls.load(), 0);
+		p.set_settings(cfg("127.0.0.1", 0));
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK_EQ(calls.load(), 0);
+	}
+	{ // new settings: old knowledge is dropped, an answer in flight is discarded
+		std::atomic<int> calls{0};
+		std::atomic<bool> in_fetch{false};
+		Poller p([&](const Settings &s, const PhoneAddress &, const std::atomic<bool> &) {
+			calls++;
+			in_fetch = true;
+			if (s.address == "10.0.0.1")
+				std::this_thread::sleep_for(std::chrono::milliseconds(400));
+			in_fetch = false;
+			FetchResult r;
+			r.status = status_of(Protocol::WebRtc);
+			return r;
+		});
+		p.set_settings(cfg("10.0.0.1"));
+		while (!in_fetch)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		p.set_settings(cfg("10.0.0.2"));
+		CHECK(!p.snapshot().obs.last_ok);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		// the slow answer for 10.0.0.1 arrived meanwhile and must not count
+		CHECK_STR(p.snapshot().settings.address, "10.0.0.2");
+		std::this_thread::sleep_for(std::chrono::milliseconds(600));
+		CHECK(p.snapshot().obs.last_ok.has_value()); // from 10.0.0.2
+	}
+	{ // stop ends the thread promptly when the fetch honours the flag
+		Poller p([](const Settings &, const PhoneAddress &, const std::atomic<bool> &stop) {
+			for (int i = 0; i < 1000 && !stop; i++)
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			return FetchResult();
+		});
+		p.set_settings(cfg("127.0.0.1"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		auto t0 = clock::now();
+		bool ended = p.stop();
+		double secs = std::chrono::duration<double>(clock::now() - t0).count();
+		CHECK(ended);
+		CHECK(secs < 0.3);
+		CHECK(p.stop()); // twice is fine
+	}
+	{ // stop while waiting between two polls
+		Poller p([](const Settings &, const PhoneAddress &, const std::atomic<bool> &) { return FetchResult(); });
+		p.set_settings(cfg("127.0.0.1"));
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		auto t0 = clock::now();
+		CHECK(p.stop());
+		CHECK(std::chrono::duration<double>(clock::now() - t0).count() < 0.2);
+	}
+	{ // a fetch that ignores the flag is let go after the wait, without a crash
+		auto release = std::make_shared<std::atomic<bool>>(false);
+		auto t0 = clock::now();
+		{
+			Poller p([release](const Settings &, const PhoneAddress &, const std::atomic<bool> &) {
+				while (!*release)
+					std::this_thread::sleep_for(std::chrono::milliseconds(10));
+				return FetchResult();
+			});
+			p.set_settings(cfg("127.0.0.1"));
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			CHECK(!p.stop(300));
+		}
+		CHECK(std::chrono::duration<double>(clock::now() - t0).count() < 0.8);
+		*release = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the loose thread ends by itself
+	}
+	{ // destroying without ever setting anything
+		Poller p([](const Settings &, const PhoneAddress &, const std::atomic<bool> &) { return FetchResult(); });
+	}
+}
+
+int main()
+{
+	test_address();
+	test_validation();
+	test_decide();
+	test_child_equality();
+	test_child_ready();
+	test_switcher();
+	test_http_parse();
+#ifndef _WIN32
+	test_http_client();
+#endif
+	test_poller();
+
+	std::printf("%d checks passed, %d failed\n", check::passes(), check::failures());
+	return check::failures() ? 1 : 0;
+}

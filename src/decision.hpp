@@ -1,0 +1,178 @@
+// Decision logic of the NTJ MCam plugin. No libobs calls in here, so it can
+// be unit tested on its own.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace mcam {
+
+constexpr int kApiVersion = 1;
+constexpr int kDefaultPhonePort = 8080;
+constexpr int kDefaultSrtPort = 9999;
+constexpr int kMaxSize = 7680;
+constexpr int kMaxLatencyMs = 10000;
+constexpr size_t kMaxNdiNameLength = 256;
+
+// The phone counts as gone when it has not answered for this long.
+constexpr int64_t kGoneAfterMs = 5000;
+// The old child stays on screen until the new one has a picture, at most this long.
+constexpr int64_t kSwitchTimeoutMs = 5000;
+// A Browser Source gives no sign that the video plays, so it counts as ready after this.
+constexpr int64_t kWebRtcSettleMs = 1500;
+// After a child could not be created, wait this long before trying the same again.
+constexpr int64_t kRetryAfterFailureMs = 5000;
+
+// Milliseconds on a steady clock. Every time stamp in this plugin uses it.
+int64_t now_ms();
+
+enum class Protocol { WebRtc, Srt, Ndi };
+
+// What the phone said, field by field, before any checking. The libobs layer
+// fills this from the JSON; validate_status() checks it.
+struct RawValue {
+	enum class Type { Missing, Null, Bool, Int, Double, String, Object, Other };
+	Type type = Type::Missing;
+	bool b = false;
+	int64_t i = 0;
+	double d = 0;
+	std::string s;
+
+	static RawValue boolean(bool v);
+	static RawValue integer(int64_t v);
+	static RawValue real(double v);
+	static RawValue string(const std::string &v);
+	static RawValue object();
+	static RawValue null();
+};
+
+struct RawStatus {
+	RawValue app, api, live, protocol, width, height;
+	RawValue srt, srt_latency_ms, srt_to_you;
+	RawValue ndi, ndi_source;
+};
+
+struct PhoneStatus {
+	bool live = false;
+	Protocol protocol = Protocol::WebRtc;
+	int width = 0;
+	int height = 0;
+	int srt_latency_ms = 0;
+	bool srt_to_you = false;
+	std::string ndi_source;
+};
+
+// Unresolved: the typed name has no IPv4 address. Refused: HTTP answer other than 200 (403 for example).
+enum class Failure { None, Unreachable, Unresolved, Refused, NotMcam, WrongApi, Invalid };
+
+struct ValidationResult {
+	Failure failure = Failure::None;
+	PhoneStatus status;
+};
+
+// Strict check of an answer. Fields that the chosen protocol does not use
+// (the srt block for NDI, for example) are not required.
+ValidationResult validate_status(const RawStatus &raw);
+
+struct PhoneAddress {
+	std::string host; // without brackets
+	bool ipv6 = false;
+	int port = kDefaultPhonePort;
+
+	// True for an IPv4 or IPv6 address. The phone refuses requests whose Host is a name,
+	// so anything else must be resolved before it is used.
+	bool is_ip() const;
+	std::string host_for_url() const;
+	std::string authority() const; // host:port, as in a URL or Host header
+};
+
+// "host" or "host:port"; "[::1]" or "[::1]:8080" for IPv6. Anything else is rejected.
+std::optional<PhoneAddress> parse_address(const std::string &text);
+
+struct Setting {
+	enum class Type { String, Int, Bool };
+	std::string key;
+	Type type = Type::String;
+	std::string str;
+	int64_t num = 0;
+
+	static Setting string(const std::string &key, const std::string &value);
+	static Setting integer(const std::string &key, int64_t value);
+	static Setting boolean(const std::string &key, bool value);
+	bool operator==(const Setting &o) const;
+};
+
+// Which private source to create and with which settings.
+struct ChildSpec {
+	Protocol protocol = Protocol::WebRtc;
+	std::string source_id;
+	std::vector<Setting> settings;
+
+	bool operator==(const ChildSpec &o) const;
+};
+
+struct Settings {
+	std::string address;
+	int srt_port = kDefaultSrtPort;
+};
+
+// Which OBS source types exist in this OBS.
+struct Availability {
+	bool browser = true;
+	bool media = true;
+	bool ndi = true;
+};
+
+// What the poller knows about the phone.
+struct Observation {
+	std::optional<PhoneStatus> last_ok;
+	int64_t last_ok_ms = 0;
+	Failure last_failure = Failure::None;
+	std::string resolved_ip; // IPv4 address of a typed name, empty when not (yet) resolved
+};
+
+struct Decision {
+	std::optional<ChildSpec> child;
+	std::string status;
+	int width = 0; // size of the phone's video, 0 when unknown
+	int height = 0;
+};
+
+Decision decide(const Settings &settings, const Observation &obs, int64_t now, const Availability &avail);
+
+// Has the child a picture? width and height are what OBS reports for it.
+bool child_ready(Protocol protocol, int width, int height, int64_t age_ms);
+
+struct SwitchOps {
+	// Run in this order.
+	bool drop_pending = false;
+	bool drop_current = false;
+	bool create = false; // create `spec` as the pending child
+	bool promote = false; // pending becomes current, the old current is dropped
+	ChildSpec spec;
+};
+
+// Keeps track of the child on screen and the one that is coming.
+class Switcher {
+public:
+	SwitchOps tick(const std::optional<ChildSpec> &want, int64_t now, bool pending_ready);
+	// Call when the child of the last `create` could not be made.
+	void creation_failed(int64_t now);
+
+	const std::optional<ChildSpec> &current() const { return current_; }
+	const std::optional<ChildSpec> &pending() const { return pending_; }
+	int64_t pending_since() const { return pending_since_; }
+
+private:
+	std::optional<ChildSpec> current_;
+	std::optional<ChildSpec> pending_;
+	int64_t pending_since_ = 0;
+	std::optional<ChildSpec> last_tried_;
+	int64_t retry_at_ = 0;
+	bool created_as_current_ = false;
+};
+
+} // namespace mcam
