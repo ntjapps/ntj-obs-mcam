@@ -106,7 +106,7 @@ Without the installer, for example for a portable OBS: unpack `ntj-obs-mcam-wind
 - Untested on Windows and in a real OBS with the real Browser, Media and DistroAV sources. The keys of those sources were taken from their source code (OBS 33.0.3, DistroAV `main`). The Linux test uses stand-ins for them.
 - libobs does not allow a composite source to have the audio flag. The audio of the child reaches the mix, but this source has no fader or mute button of its own in the audio mixer. Use the volume of the scene item or the child, or hide the source.
 - A Browser Source gives no sign that the video plays. WebRTC counts as having a picture 1.5 seconds after the child is created.
-- The SRT settings (`fflags=nobuffer`, 0.5 s probing, 1 MB buffer) are a guess for low latency and have not been tried with a real phone stream. Raise the latency on the phone if the picture breaks up.
+- The SRT settings (`fflags=nobuffer`, 0.5 s probing) were tried with FFmpeg on one PC: 720p at 5 Mbps showed its first picture after 0.9 seconds, and the delay did not grow in 12 seconds. They have not been tried in OBS with a phone on Wi-Fi. Raise the latency on the phone if the picture breaks up.
 - Two plugin sources with the same SRT port cannot both receive. The phone sends SRT to one receiver only.
 - A name is resolved to an IPv4 address only. An IPv6 address can be typed in brackets.
 - The source keeps asking the phone while it exists, also when it is not shown. For SRT this keeps this PC as the receiver of the phone. Remove the source or close OBS to free the place; the phone drops a receiver after 5 seconds of silence.
