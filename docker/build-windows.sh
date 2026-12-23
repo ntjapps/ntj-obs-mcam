@@ -59,7 +59,7 @@ cmake -S /src -B "$work/build" -G Ninja \
 cmake --build "$work/build" -j2
 cmake --install "$work/build" --strip
 
-dll=/out/windows/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.dll
+dll=/out/windows/ntj-obs-mcam/ntj-obs-mcam.dll
 echo "== imports of $dll"
 x86_64-w64-mingw32-objdump -p "$dll" > "$work/dump.txt"
 grep 'DLL Name' "$work/dump.txt" | sort -u | tee "$work/imports.txt"
@@ -82,5 +82,10 @@ for f in obs_module_load obs_module_ver obs_module_set_pointer obs_module_set_lo
 done
 echo "exports ok"
 sha256sum "$dll"
+
+echo "== installer"
+version=$(sed -n 's/^project(ntj-obs-mcam VERSION \([0-9.]*\).*/\1/p' /src/CMakeLists.txt)
+makensis -V2 -WX -DVERSION="$version" -DFILES=/out/windows/ntj-obs-mcam \
+  -DOUTPUT="/out/ntj-obs-mcam-$version-windows-x64-installer.exe" /src/installer/windows.nsi
 ls -l "$dll"
 rm -rf "$work"

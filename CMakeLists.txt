@@ -66,10 +66,16 @@ if(NTJ_BUILD_PLUGIN)
     target_compile_options(ntj-obs-mcam PRIVATE -fvisibility=hidden)
   endif()
 
-  # Layout that OBS reads from a user plugin folder: <name>/bin/64bit and <name>/data
+  # OBS 33 reads <name>/<name>.dll and <name>/data. It still accepts <name>/bin/64bit, the only layout
+  # that older versions know, but calls it a legacy location.
+  if(WIN32)
+    set(NTJ_BINARY_DIR ntj-obs-mcam)
+  else()
+    set(NTJ_BINARY_DIR ntj-obs-mcam/bin/64bit)
+  endif()
   install(TARGETS ntj-obs-mcam
-    LIBRARY DESTINATION ntj-obs-mcam/bin/64bit
-    RUNTIME DESTINATION ntj-obs-mcam/bin/64bit)
+    LIBRARY DESTINATION ${NTJ_BINARY_DIR}
+    RUNTIME DESTINATION ${NTJ_BINARY_DIR})
   install(DIRECTORY data/ DESTINATION ntj-obs-mcam/data)
 endif()
 

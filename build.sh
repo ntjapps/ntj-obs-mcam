@@ -4,7 +4,7 @@
 #
 #   ./build.sh            everything
 #   ./build.sh linux      Linux build, unit tests, integration test
-#   ./build.sh windows    Windows x64 DLL
+#   ./build.sh windows    Windows x64 DLL and installer; the installer is tried in Wine
 #
 # Needs Docker and network access (Ubuntu packages, OBS release files from GitHub).
 set -euo pipefail
@@ -13,7 +13,8 @@ root=$(cd "$(dirname "$0")" && pwd)
 what=${1:-all}
 base_image=ubuntu:26.04
 linux_image=ntj-obs-mcam-linux:1
-windows_image=ntj-obs-mcam-windows:1
+windows_image=ntj-obs-mcam-windows:2
+wine_image=ntj-obs-mcam-wine:1
 caps=(--memory=1500m --memory-swap=1500m --cpus=2)
 
 need_room() {
@@ -56,10 +57,15 @@ fi
 if [ "$what" = all ] || [ "$what" = windows ]; then
   prepare "$windows_image" prepare-windows.sh
   need_room
-  rm -rf "$root/dist/windows"
+  rm -rf "$root/dist/windows" "$root"/dist/*-installer.exe
   docker run --rm "${caps[@]}" \
     -v "$root:/src:ro" -v "$root/.cache:/cache" -v "$root/dist:/out" \
     "$windows_image" bash /src/docker/build-windows.sh
+  prepare "$wine_image" prepare-wine.sh
+  need_room
+  docker run --rm --network=none "${caps[@]}" \
+    -v "$root:/src:ro" -v "$root/dist:/out:ro" \
+    "$wine_image" bash /src/docker/test-installer.sh
   (cd "$root/dist/windows" && python3 -I -m zipfile -c ../ntj-obs-mcam-windows-x64.zip ntj-obs-mcam)
 fi
 

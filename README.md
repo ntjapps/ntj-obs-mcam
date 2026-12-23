@@ -35,6 +35,7 @@ src/mcam-source.cpp  the OBS source
 src/plugin-main.cpp  module entry
 data/locale/en-US.ini
 tests/unit_tests.cpp, tests/headless_test.cpp, tests/fake_phone.py
+installer/windows.nsi  Windows installer (NSIS)
 docker/              scripts that run inside the build containers
 build.sh             tests and builds, in Docker
 ```
@@ -46,7 +47,7 @@ Everything runs in Docker. Nothing is installed on the host. It needs Docker, ne
 ```
 ./build.sh            # Linux tests and Windows build
 ./build.sh linux      # only the Linux part
-./build.sh windows    # only the Windows DLL
+./build.sh windows    # only the Windows DLL and installer
 ```
 
 Every container is limited to 1500 MB of memory and 2 CPUs. `build.sh` refuses to start when less than 2.5 GB is free or when a `flutter-cli` container is running.
@@ -63,32 +64,34 @@ What `build.sh windows` does, in a mingw-w64 container:
 2. Uses the headers of `libobs` from the sources and makes an import library for `obs.dll` (taken from the Windows zip) with `gendef` and `dlltool`.
 3. Cross-compiles the DLL. libgcc, libstdc++ and winpthread are linked statically.
 4. Checks with `objdump` that the DLL imports only `obs.dll`, `KERNEL32.dll`, `WS2_32.dll` and `msvcrt.dll`, and that the module functions are exported.
+5. Builds the installer with NSIS.
+6. Tries the installer in Wine: refuses an OBS that is too old, installs, replaces the old folder layout, updates, stops while the DLL is in use, removes only its own files.
 
 Result in `dist/` (not in git):
 
 ```
 dist/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so
 dist/linux/ntj-obs-mcam/data/locale/en-US.ini
-dist/windows/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.dll
-dist/windows/ntj-obs-mcam/data/locale/en-US.ini
+dist/ntj-obs-mcam-<version>-windows-x64-installer.exe
 dist/ntj-obs-mcam-windows-x64.zip
+dist/windows/ntj-obs-mcam/ntj-obs-mcam.dll
+dist/windows/ntj-obs-mcam/data/locale/en-US.ini
 ```
 
-The Windows DLL has not been run on Windows. It is only compiled and checked as described above.
+The Windows DLL has not been run in OBS on Windows. It is only compiled and checked as described above. The installer has only run in Wine.
 
 ## Install on Windows
 
 You need OBS Studio 33.0 or later (64 bit): the plugin is built against OBS 33.0.3, and OBS refuses plugins built for a newer version than its own. For NDI you also need DistroAV and the NDI runtime.
 
 1. Close OBS.
-2. Unpack `ntj-obs-mcam-windows-x64.zip`. You get a folder `ntj-obs-mcam`.
-3. Copy that folder to `C:\ProgramData\obs-studio\plugins\`. The result must be:
-   - `C:\ProgramData\obs-studio\plugins\ntj-obs-mcam\bin\64bit\ntj-obs-mcam.dll`
-   - `C:\ProgramData\obs-studio\plugins\ntj-obs-mcam\data\locale\en-US.ini`
-4. Start OBS. In the log (Help, Log Files) look for `[ntj-obs-mcam] version ... loaded`.
-5. Windows asks to allow OBS through the firewall for SRT. Allow it on private networks. SRT needs incoming UDP on the SRT port (default 9999).
+2. Run `ntj-obs-mcam-<version>-windows-x64-installer.exe`. Windows warns about an unknown publisher, because the installer is not signed: choose "More info", then "Run anyway".
+3. Start OBS. In the log (Help, Log Files) look for `[ntj-obs-mcam] version ... loaded`.
+4. Windows asks to allow OBS through the firewall for SRT. Allow it on private networks. SRT needs incoming UDP on the SRT port (default 9999).
 
-Instead of ProgramData you can copy `bin\64bit\ntj-obs-mcam.dll` to `<OBS>\obs-plugins\64bit\` and `data\locale\en-US.ini` to `<OBS>\data\obs-plugins\ntj-obs-mcam\locale\`.
+Run a newer installer to update. Remove the plugin in the Windows settings, under installed apps: "NTJ MCam for OBS Studio". `/S` installs or removes without questions.
+
+Without the installer, for example for a portable OBS: unpack `ntj-obs-mcam-windows-x64.zip` and copy the folder `ntj-obs-mcam` to `C:\ProgramData\obs-studio\plugins\`, or to the folder `plugins` inside a portable OBS. The result must be `...\plugins\ntj-obs-mcam\ntj-obs-mcam.dll` and `...\plugins\ntj-obs-mcam\data\locale\en-US.ini`.
 
 ## Use
 
