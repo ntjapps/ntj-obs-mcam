@@ -11,7 +11,7 @@ OBS Studio plugin (C++17, libobs) that shows the phone of the app `ntj-mcam` as 
 - NDI (`src/ndi/`): the user's free NDI 6 Runtime is loaded at run time, never linked and never shipped. Only table entries up to version 5. No NDI call on OBS's video or UI thread. Nothing runs while nobody watches the output. A camera that nobody shows stays connected and decoding while its "Keep ready while hidden" is on (the default, for cuts without a gap); unticked, it disconnects after the grace time. DistroAV is GPL: never read or copy its source.
 - Never work around the time limit of an NDI trial. "NDI®" is used with its trademark notice and a link to <https://ndi.video/>.
 - The version stays `0.1.0` (it is in `CMakeLists.txt` only). Raise it, or make a git tag, only when the owner asks. Tell installers apart by their SHA-256.
-- Build and test only with `./build.sh` (capped containers). It must pass before every commit.
+- Full builds run on a GitHub runner, not on the developer PC (owner rule): push a work branch, start `release.yml` on it by hand (it runs `./build.sh linux` and `./build.sh windows`) and merge into `dev` only when it is green. Locally only short, scoped tests in capped containers.
 
 ## Git
 

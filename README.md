@@ -1,54 +1,533 @@
 # ntj-obs-mcam
 
-An OBS Studio plugin for the phone camera app **ntj-mcam**. The phone app is a separate app and is not public; this repository holds only the plugin. The NDI receiver and the NDI output (below) work without the app. The plugin adds one source for the app, "NTJ MCam Phone". The source asks the phone which protocol it sends (WebRTC, SRT or NDI), shows the matching OBS source, and switches by itself when the operator changes the protocol on the phone.
+A plugin for OBS Studio on Windows. It brings cameras into OBS over the network, and it can send the picture of OBS to other PCs over the network.
 
-It also does what the plugin DistroAV did, so DistroAV is not needed:
+It uses NDI® for part of this. NDI® is a registered trademark of Vizrt NDI AB, <https://ndi.video/>.
 
-- **Receive**: the source "NTJ Camera (NDI®)" shows any NDI® camera. Old scenes with DistroAV's "NDI Source" are taken over (see "Move from DistroAV").
-- **Send**: Tools, "NTJ NDI output" sends OBS's program picture and sound over NDI.
+**State: version 0.1.0, first version.** It was built and tested on Linux and, in part, in Wine. It has not been tried in OBS on a real Windows PC, or with a real phone or a real NDI camera. Treat the first run on your PC as a test, and keep a stream's scenes safe until you have seen every camera. Details: [What was tested](#what-was-tested).
 
-Both use the free **NDI 6 Runtime**, which you install once: <https://ndi.link/NDIRedistV6>. NDI® is a registered trademark of Vizrt NDI AB, <https://ndi.video/>. If you used DistroAV before, read "Move from DistroAV" below.
+## Contents
 
-The plugin talks to the phone app over a small HTTP interface that belongs to the app (its description is not public). What the plugin sends and checks is described under "How it works".
+- For the media team: [What it does](#what-it-does) | [What you need](#what-you-need) | [Install](#install) | [First use](#first-use) | [All settings](#all-settings) | [Example setups](#example-setups) | [The other NTJ plugins](#together-with-the-other-ntj-plugins) | [NTJ Doctor](#ntj-doctor) | [Resource use and delay](#resource-use-and-delay) | [Problems and solutions](#problems-and-solutions) | [Known limits](#known-limits)
+- For developers: [How it works](#how-it-works) | [Building and testing](#building-and-testing) | [What was tested](#what-was-tested) | [Licence](#licence)
 
-## Download
+## What it does
 
-Get the Windows installer from the [Releases](../../releases) page of this repository: `ntj-obs-mcam-<version>-windows-x64-installer.exe`, a zip for a portable OBS, and a SHA-256 file to check the download against. Needs OBS Studio 33 or later (64 bit). Install steps are under "Install on Windows".
+| You want to | Use this in OBS | Needs the NDI 6 Runtime |
+|---|---|---|
+| Show a phone that runs the camera app NTJ MCam | Source "NTJ MCam Phone" | Only when the phone sends NDI |
+| Show an NDI camera, or another PC that sends NDI | Source "NTJ Camera (NDI®)" | Yes |
+| Send the picture and sound of OBS to other PCs | Tools, "NTJ NDI output" | Yes |
+| See whether this PC can carry all of it | Tools, "NTJ Doctor" | No |
 
-To build the installer yourself from a checkout, run `./build.sh` (see "Build and test"). Or let GitHub build it: Actions, "release", "Run workflow" (command line: `gh workflow run release.yml --ref <branch or tag>`). The workflow is manual only and has no automatic trigger. It runs the Linux tests and the Windows build and keeps the installer, the zip and the SHA-256 file as a downloadable artifact named `<plugin>-<version>-<commit>`. When it is started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also creates a draft release with the same files. A draft stays invisible until a maintainer publishes it.
+- **The phone source follows the phone.** The phone can send in three ways ("protocols"): WebRTC, SRT or NDI. The source asks the phone which one it uses and shows the right picture. When somebody changes the protocol on the phone, OBS switches by itself.
+- **It replaces DistroAV.** DistroAV is another NDI plugin for OBS. You do not need it any more. Old scenes with DistroAV's "NDI Source" are taken over, see [Move from DistroAV](#move-from-distroav).
+
+What it does not do:
+
+- It does not contain the phone app. The app NTJ MCam is a separate app and is not public. Everything about NDI cameras and the NDI output works without the app.
+- It does not contain the NDI 6 Runtime. That is a free program from NDI, and you install it once.
+- It does not stream to YouTube or Instagram and it does not record. OBS does that, or the [other NTJ plugins](#together-with-the-other-ntj-plugins).
+- It sends OBS's program picture only: no preview, no single source or scene.
+- It sends full NDI only, not the compressed kind (NDI HX).
+
+### Words used here
+
+| Word | Meaning |
+|---|---|
+| Program | The picture that OBS sends to the stream and the recording |
+| Receiver | A PC, program or device that shows an NDI picture |
+| Protocol | The way a picture travels over the network: WebRTC, SRT or NDI |
+| Full NDI | NDI with little compression. It needs a lot of network, about 113 Mbps for 1080p at 30 pictures per second. |
+| NDI HX | NDI with strong compression, about 10 Mbps for each camera |
+| Latency | Delay. For SRT, a higher latency helps when the network is not steady. |
+| 1080p, 720p | Pictures of 1920x1080 and 1280x720 |
+
+## What you need
+
+- **Windows, 64 bit, with OBS Studio 33.0 or later**, and the right to install programs (administrator). The plugin is built against OBS 33.0.3, and OBS refuses plugins that were built for a newer version than its own.
+- **For NDI: the free NDI 6 Runtime**, <https://ndi.link/NDIRedistV6>. Version 6.4 or newer is best: with older ones OBS can freeze when it stops sending NDI. WebRTC and SRT do not need it.
+- **For a phone:** the app NTJ MCam on the phone, and phone and PC on the same trusted network. WebRTC needs OBS's own Browser Source, and SRT needs OBS's own Media Source.
+- **For full NDI, in or out: a network cable** and gigabit ports and cables all the way. Wi-Fi is too slow for it. See [Network](#network) for the numbers.
+
+## Install
+
+### 1. Download
+
+Open the [Releases](../../releases) page of this repository. If the page is empty, there is no finished release yet. A release has three files:
+
+- `ntj-obs-mcam-<version>-windows-x64-installer.exe`: the installer. Most people want this one.
+- `ntj-obs-mcam-<version>-windows-x64.zip`: for a portable OBS.
+- `ntj-obs-mcam-<version>-SHA256SUMS.txt`: the check numbers (SHA-256) of the two files above. With them you can see that a download is complete and unchanged. The version stays 0.1.0 for every build, so the check number is also what tells two installers with the same name apart.
+
+### 2. Install the NDI 6 Runtime (only for NDI)
+
+You need it for NDI cameras, for sending OBS over NDI, and for a phone that sends NDI.
+
+1. Open <https://ndi.link/NDIRedistV6>. It downloads `NDI 6 Runtime.exe` from downloads.ndi.tv (link checked on 2026-12-24).
+2. Run it.
+
+To see whether the PC already has it, open a **new** Command Prompt and type `echo %NDI_RUNTIME_DIR_V6%`. If it shows a folder, the runtime is there. If it shows the same text again, it is not.
+
+### 3. Install the plugin
+
+1. Close OBS.
+2. Run the installer. Windows asks for administrator rights. It also warns about an unknown publisher, because the installer is not signed. Choose "More info", then "Run anyway".
+3. Read the last page. It says whether this PC has the NDI 6 Runtime, and shows a link when it does not.
+4. Start OBS. If you installed the runtime while OBS was open, restart OBS.
+5. When Windows asks about the firewall, allow OBS on **private networks**. SRT and NDI need it. SRT needs incoming UDP on the SRT port, which is 9999 unless you change it.
+
+### 4. Check that OBS has loaded it
+
+In OBS, open Help, Log Files, and look at the current log for this line:
+
+```
+[ntj-obs-mcam] version 0.1.0 (own NDI, no DistroAV needed) loaded
+```
+
+If the text in brackets is missing and the line ends with `loaded` right after the version, you have an old build.
+
+### Update
+
+Close OBS and run the newer installer over the old one. Your scenes and settings stay.
+
+### Uninstall
+
+1. Close OBS.
+2. Open the installed apps in the Windows settings and remove "NTJ MCam for OBS Studio".
+
+This removes only the plugin's own program files. Your scenes stay as they are, and the settings of the NDI output and the files of the NTJ Doctor stay in OBS's configuration folder. The NDI 6 Runtime is a separate program and stays too.
+
+### Portable OBS, or without the installer
+
+1. Close OBS.
+2. Unpack the zip.
+3. Copy the folder `ntj-obs-mcam` into the folder `plugins` inside the portable OBS, next to its folder `bin`. Make the folder `plugins` if it is not there. For a normal OBS, copy it to `C:\ProgramData\obs-studio\plugins\`.
+
+The result must look like this:
+
+```
+...\plugins\ntj-obs-mcam\ntj-obs-mcam.dll
+...\plugins\ntj-obs-mcam\data\locale\en-US.ini
+```
+
+To update, replace the folder. To remove the plugin, delete the folder.
+
+### Install without questions
+
+For somebody who looks after many PCs: `/S` after the installer's name installs without questions. To remove without questions, run `"C:\ProgramData\obs-studio\plugins\ntj-obs-mcam\uninstall.exe" /S`. Both need administrator rights. With `/S` the installer:
+
+- installs also when it does not find OBS on the PC,
+- ends with exit code 3 when OBS is older than 33.0,
+- ends with exit code 2 when OBS still uses the plugin. Close OBS and run it again.
+
+## First use
+
+### Show a phone
+
+1. Put the phone and the PC on the same network and open the app on the phone.
+2. In OBS, add a source: **"NTJ MCam Phone"**.
+3. Type the **Phone address**. The app shows it at the top left, for example `Cam 1 (192.168.1.24:8080)`. Type only the part in brackets.
+4. Leave the **SRT port on this PC** at 9999.
+5. On the phone, pick the protocol and press "Go live".
+6. Press **"Refresh status"** and read the status line. It should say something like "Cam 1: SRT, 1280 x 720, 120 ms", "Cam 1: WebRTC, 1280 x 720" or "Cam 1: NDI, 1280 x 720". The 120 ms is the SRT delay that is set on the phone.
+
+You can change the protocol on the phone while it is live. The old picture stays until the new one is there, for at most 5 seconds. From SRT to SRT, for example after a change of the delay, there is a short gap.
+
+**Sound.** The phone's microphone comes with the picture in every protocol. You turn it on in the app: it is off at first, and the stream is silent until then.
+
+**Several phones.** Add one source for each phone. Give each phone a name in the app (sending settings, "Name of this camera"), then press **"Name this source after the phone"** in OBS. The source list then shows "Cam 1", "Cam 2" and so on. If more than one phone sends SRT, give each source its own SRT port, for example 9999, 10000 and 10001.
+
+### Show an NDI camera
+
+1. Install the NDI 6 Runtime ([step 2 above](#2-install-the-ndi-6-runtime-only-for-ndi)) and start OBS.
+2. In OBS, add a source: **"NTJ Camera (NDI®)"**.
+3. Pick the camera in the list **"Camera"**. The names look like `COMPUTER (Camera name)`. If it is missing, press **"Refresh list"** and wait a few seconds: new cameras appear by themselves for about 30 seconds. You can also type the name. The NDI output of this same OBS is left out of the list.
+4. Close the window with OK and look at the picture. To see what the plugin says about the camera, open the source's properties again and read the text under the settings. It should say something like "Receiving 1920x1080 at 30.0 fps (UYVY)". While the window is open, this text does not follow every change: right after you picked a camera it can still say "Choose a camera.". If you install the runtime while the window is open, press "Refresh list", and the text is updated.
+
+The camera's sound comes with the picture. You control it in OBS's audio mixer (volume, mute).
+
+You do not need this source for a phone. "NTJ MCam Phone" uses it by itself when the phone sends NDI.
+
+### Send OBS over NDI
+
+1. Install the NDI 6 Runtime and start OBS.
+2. Open Tools, **"NTJ NDI output"**.
+3. Tick **"Send OBS's picture and sound over NDI"**.
+4. Other PCs now see `COMPUTER (OBS)`, where `COMPUTER` is the name of this PC.
+5. Tick **"Start sending when OBS starts"** if you want it on every time. Without this tick, the output is off again after a restart of OBS.
+6. Close the window with OK.
+
+To check it, use another PC with the free NDI Tools (<https://ndi.video/>): open "Studio Monitor" and choose `COMPUTER (OBS)`. Or add an "NTJ Camera (NDI®)" source in OBS on a second PC. Both PCs must be on the same network. Windows asks about the firewall when something connects the first time: allow OBS on private networks.
+
+The receivers get OBS's program picture, the same that the stream and the recording get, and OBS's main sound mix. While nobody watches, nothing is sent and OBS is not slowed down.
+
+### Move from DistroAV
+
+1. Install the NDI 6 Runtime if the PC does not have it.
+2. Close OBS and remove DistroAV. **Do not use both plugins.**
+3. Run our installer.
+4. Open OBS. Your old "NDI Source" cameras show again by themselves. The plugin finds each camera by the name saved in the scene. In OBS the type of these sources is now called "NDI® Source (taken over by NTJ Camera)". It is only for old scenes. For a new camera, add an "NTJ Camera (NDI®)".
+5. Look at every camera once: picture and sound. If one is not there, open its properties, press "Refresh list" and choose it again.
+6. If you sent OBS over NDI before, set it up again: Tools, "NTJ NDI output". Type the name you used in DistroAV (for example `OBS PGM`), press "Use this name", tick "Send OBS's picture and sound over NDI" and "Start sending when OBS starts". Receivers that looked for `COMPUTER (OBS PGM)` find it again by that name.
+
+What is kept: the camera, and "sound off" for a camera whose sound was switched off. A hidden camera keeps its connection ready (see "Keep ready while hidden" below).
+
+What does not come over:
+
+- DistroAV's NDI output setting (see step 6) and its other own settings.
+- DistroAV's filters. A scene with such a filter shows no error, but the filter does nothing.
+- The preview output, the output of a single source or scene, and output groups. This plugin does not have them.
+
+Going back is possible: if you remove this plugin, the scenes keep the settings, so DistroAV finds its sources again.
+
+If DistroAV is installed as well, this plugin leaves the old "NDI Source" type to DistroAV, and the source "NTJ Camera (NDI®)" still works on its own. Two NDI outputs with the same name cannot both send, so only one plugin may send as `OBS`.
+
+## All settings
+
+### Source "NTJ MCam Phone"
+
+| Setting | Default | What it does and when to change it |
+|---|---|---|
+| Phone address | empty | The address that the app shows at the top left. An IP address or a name, with `:port` if the port is not 8080. A name is turned into an IPv4 address. An IPv6 address must be in square brackets. The hint on this field says where the app shows the address. |
+| SRT port on this PC | 9999 | The port where this PC waits for SRT. The plugin tells it to the phone. Change it if another program uses 9999, or when a second phone also sends SRT: every source needs its own port. Then allow the new port in the firewall as well (UDP). |
+| (status line) | | What happens now, with the name of the phone in front. It is read when the window opens. Every change of this text is also written to OBS's log. |
+| Refresh status | button | Reads the status line again. |
+| Name this source after the phone | button | Gives the source in OBS the name of the phone. |
+
+The protocol, picture size, frame rate, microphone and SRT delay are set on the phone, not in OBS.
+
+### Source "NTJ Camera (NDI®)"
+
+| Setting | Default | What it does and when to change it |
+|---|---|---|
+| Camera | empty | The camera to show. Pick it from the list or type its name. |
+| Refresh list | button | Looks for cameras again. |
+| Keep ready while hidden (...) | on | Keeps the camera connected and decoded while it is not shown, so a cut to it has a picture at once. This costs network and processor for every camera. **Untick it on a slow PC or with many cameras.** An unticked camera disconnects about 10 seconds after it was last shown and needs a moment to connect again. |
+| Play the sound of this camera | on | Untick it when you do not want this camera's sound, for example because the sound comes from the mixing desk. |
+| Picture format | Automatic | How the picture is handed to OBS. Automatic takes "UYVY (fast)" with a graphics card and "BGRX (for OBS without a graphics card)" when OBS draws in software. Leave it. |
+| Colour | Automatic | Automatic is BT.709 at every size, as NDI's own library does it. Choose BT.601 or BT.2020 by hand only when the colours of a camera are wrong and you know that it uses that one. |
+| Smooth instead of lowest delay (...) | off | Smoother motion, but more delay. The sound can then come before the picture (48 to 108 ms measured with the real NDI library). **Leave it off when lip sync matters.** |
+| Sound gain | 0 dB | From -30 to +30 dB, in steps of 0.5. For a camera that is much too quiet or too loud. |
+| Ask for hardware decoding | off | Asks NDI to decode on the graphics chip. It was not tested with a graphics card. Leave it off unless you want to try it before a show. |
+
+### Window "NTJ NDI output" (Tools menu)
+
+| Setting | Default | What it does and when to change it |
+|---|---|---|
+| Send OBS's picture and sound over NDI | off | Turns the output on or off at once. It is always off after a start of OBS, unless the next box is ticked. |
+| Start sending when OBS starts | off | Turn it on for a PC that must always send. |
+| NDI name | `OBS` | What receivers see, after the name of the PC: `COMPUTER (OBS)`. Change it when two programs on this PC send, or when a receiver looks for another name. At most 40 characters. The characters `/ \ : * ? " < > \| ( )` are taken out. |
+| Use this name | button | Applies a new name. Closing the window with OK does it too. Cancel puts all the old settings back. Receivers lose the picture for a moment, so do not do it during a show. |
+| Pictures per second | 30 (recommended) | 60 gives smoother motion and costs more network and processor. The plugin sends every picture of OBS or, for example, every second one. So it never sends more pictures than OBS makes, and an OBS that is not set to 30 or 60 can give another number: at 50, the choice 30 sends 25. |
+| Picture size | Full size, as in OBS | "1280x720 (less network, not less processor)" makes the picture 720 lines high and keeps its shape. Use it when the network is too slow. A picture that is already 720 lines or less is not changed. |
+| Sound level | As in OBS | "+20 dB (NDI's recommendation)" makes the sound ten times stronger. Try it, before the show, when a receiver plays the sound far too quietly. |
+
+Also:
+
+- **Hotkey**: OBS Settings, Hotkeys, "NTJ NDI output on/off". No key is set at first.
+- The settings are kept per PC in OBS's configuration folder for this plugin. A portable OBS uses its own folder. The hotkey is kept in the scene collection.
+- While somebody receives the output, OBS locks its video settings (size, frame rate, colour format). They unlock about 10 seconds after the last receiver has gone.
+
+## Example setups
+
+### One phone as an extra camera
+
+- Phone: SRT or WebRTC, 1280x720 at 30 pictures per second.
+- OBS: one "NTJ MCam Phone", SRT port 9999.
+- No NDI 6 Runtime is needed.
+
+### Three phones over SRT
+
+| Source in OBS | SRT port |
+|---|---|
+| Cam 1 | 9999 |
+| Cam 2 | 10000 |
+| Cam 3 | 10001 |
+
+- Allow all three ports in the firewall of the PC (UDP, incoming, private network).
+- Count about 6 Mbps for each phone at 720p and 10 Mbps at 1080p (rough figures, not measured). The NTJ Doctor warns above 25 Mbps for all phones together, because Wi-Fi at home may not carry that.
+
+### NDI cameras on a slow PC
+
+- One "NTJ Camera (NDI®)" for each camera.
+- Untick "Keep ready while hidden" for every camera that you do not cut to quickly.
+- Untick "Play the sound of this camera" for all of them when the sound comes from the mixing desk.
+
+### A second PC gets the program
+
+For example a PC for a screen in another room, or a second OBS that streams.
+
+- First PC: Tools, "NTJ NDI output", tick the first two boxes, 30 pictures per second, full size.
+- Second PC: "Studio Monitor" from NDI Tools, or OBS with an "NTJ Camera (NDI®)" source and the camera `COMPUTER (OBS)`.
+- Both PCs on a gigabit switch, with cables.
+
+## Together with the other NTJ plugins
+
+Each plugin works alone. Install only what you need.
+
+| Plugin | What it is for |
+|---|---|
+| **ntj-obs-mcam** (this one) | Phones and NDI cameras into OBS, OBS out over NDI |
+| [ntj-obs-vertical](https://github.com/ntjapps/ntj-obs-vertical) | A vertical picture from the program, streamed to YouTube, Instagram and others |
+| [ntj-obs-capture](https://github.com/ntjapps/ntj-obs-capture) | Records chosen cameras, sources and scenes each to a file of its own, for editing later (ISO recorder) |
+
+- **With ntj-obs-vertical:** put the cameras in your normal scenes. The vertical picture is made from OBS's program, so they are in it. The NDI output sends the normal (horizontal) program, not the vertical picture.
+- **With ntj-obs-capture:** you can record a phone or an NDI camera to its own file. Phones that send **SRT or NDI** are recorded the cheap way, straight from memory. A phone on **WebRTC** is a web page for OBS. OBS then has to draw it once more for the file, which costs much more on a PC without a graphics card. So use SRT or NDI on phones that you want to record.
+- **All together** the load adds up: every camera is decoded, the stream is encoded, and every recorded camera is encoded again. Look at the NTJ Doctor before the show. It counts all three plugins and OBS's own stream together.
+
+## NTJ Doctor
+
+Tools, **"NTJ Doctor"** opens a window that says in plain English what this PC and this OBS can do, and what the settings of the NTJ plugins cost. There is one entry in the menu, also when several NTJ plugins are installed. While the window is closed, the doctor runs nothing.
+
+It starts with a verdict and one piece of advice:
+
+| Verdict | Meaning |
+|---|---|
+| Fine | It fits. |
+| Fine as far as it is known | It seems to fit, but something could not be counted. The window says what. |
+| Tight | It may just fit (for example the processor would be 70% busy or more, or the disk would be full in under 2 hours). A warning of a plugin gives this verdict too. Follow the advice. |
+| Too much for this PC | It does not fit (for example the processor at 90% or more, or the disk full in under 30 minutes), or the stream would not start. Make something smaller before the show. |
+
+Below that it shows:
+
+- **The PC**: processor, memory, graphics adapter (and whether OBS draws in software) and free disk space.
+- **OBS**: canvas, frame rate, encoder, and its lagged, skipped and dropped frames.
+- **What is available**: the encoders (Quick Sync, NVENC, AMF, x264), NDI, SRT and the Browser Source.
+- **For each NTJ plugin**: share of the processor, upload, download, disk use per hour and how long the free space lasts, with cheaper choices and what they save.
+
+For this plugin it shows each phone, the connected NDI cameras and the NDI output with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. When a phone sends NDI, it notes that full NDI does not fit through a home router.
+
+The buttons:
+
+- **"Check again"** reads everything again. Press it once more after about 10 seconds: late frames can only be judged after some time.
+- **"Measure this PC"** tries the real video encoders with moving test pictures, for at most about 20 seconds. After that, rough estimates for encoders are replaced with measured numbers. It runs at low priority, and you can cancel it. It does not start while OBS streams or records or while an NTJ plugin is working, and it stops when one of them starts. For this plugin, a live phone, a connected NDI camera (also a hidden one) and an NDI output with a receiver count as working. Results are kept for each processor and OBS version. **Do not press it during a show.**
+- **"Save report"** writes a text file. Choose its place in "Report file". When that is empty, the file is `ntj-doctor-report.txt` in `%APPDATA%\obs-studio\plugin_config\ntj-doctor`. It has no keys, addresses or user names in it, and it shows a disk only as a drive letter. It does show the names of your cameras and phones, so look through it before you send it.
+
+Figures without a measurement are marked "a rough estimate". For developers: how it works, and how a plugin adds its section, is in [docs/doctor.md](docs/doctor.md).
+
+## Resource use and delay
+
+<!-- MEASURED -->
+
+The figures below come from tests during development. They are a guide, not a promise for your PC.
+
+### Processor
+
+| What | Cost | Measured on |
+|---|---|---|
+| Sending full NDI, 1080p at 30 | 0.29 of one processor thread | Intel Core i3-6100T (2 cores, 4 threads) |
+| Sending full NDI, 1080p at 60 | 0.53 of one processor thread | the same PC |
+| NDI output on, nobody watching | OBS makes no pictures for it | by design |
+| NTJ Doctor, window closed | nothing runs | by design |
+
+There is no measured figure for receiving a camera yet. The doctor uses a rough estimate for it.
+
+### Network
+
+Sending full NDI, for **each** receiver (measured with one receiver; other sizes in proportion):
+
+| Picture | At 30 per second | At 60 per second |
+|---|---|---|
+| 1280x720 | 75 Mbps | 103 Mbps |
+| 1920x1080 | 113 Mbps | 137 Mbps |
+
+This stays in your local network and does not use your internet upload.
+
+Receiving a phone over WebRTC or SRT, as rough figures that the doctor uses (not measured): about 3 Mbps below 720p, 6 Mbps at 720p and 10 Mbps at 1080p, 1.5 times that above 35 pictures per second, and at most 20 Mbps.
+
+Receiving NDI cameras: about 10 Mbps each with NDI HX, 100 Mbps and more with full NDI (rough figures).
+
+### Delay
+
+| What | Time | Where it comes from |
+|---|---|---|
+| SRT, from the start to the first picture | about 2 s in OBS (1 s in FFmpeg) | tried on one PC, no phone, no Wi-Fi. The delay did not grow in 12 s. |
+| SRT, while it runs | at least the delay that is set on the phone, shown in the status line, for example "120 ms" | set in the app |
+| NDI camera, first connection after OBS starts | under 100 ms when the camera is already in the list, about 4 s by name alone | measured with the real NDI library |
+| Cut to a hidden NDI camera | at once with "Keep ready while hidden" | by design |
+| "Smooth instead of lowest delay" | the sound comes 48 to 108 ms before the picture | measured with the real NDI library |
+| WebRTC, switch-over | at least 1.5 s until the new picture is shown | OBS gives no sign that a web page plays, so the plugin waits |
+
+The full delay from the lens to the OBS picture has not been measured with a real phone or camera.
+
+## Problems and solutions
+
+First look at the text in the source's properties (press "Refresh status" for a phone; close and open the properties again for an NDI camera). For more, open OBS's log: Help, Log Files. The lines of this plugin start with `[ntj-obs-mcam]`, those of the NDI output with `[ntj-ndi-output]` and those of the doctor with `[ntj-doctor]`.
+
+### The phone source
+
+| Message | What to do |
+|---|---|
+| "Enter the phone address (the app shows it at the top left)" | No address is typed yet. Type the one from the app. The same text is in OBS's log, with the name of the source. |
+| "Phone address is not valid" | Type only the part in brackets, for example `192.168.1.24:8080`: no `http://`, no spaces inside, no phone name. |
+| "SRT port is not valid" | Use a number from 1 to 65535. |
+| "Cannot find the phone address" | You typed a name and the network does not know it. Type the IP address. |
+| "Phone not reachable" | Open the app on the phone. Check that both are on the same network and that the address is still the same. A guest Wi-Fi often keeps devices apart. |
+| "Phone refused the request" | The phone answered with an error; the log shows its number. Check the address and the port, then restart the app. |
+| "Not an NTJ MCam phone" | Something else answers at this address. Check the address and the port. |
+| "Phone uses another API version" | The app and the plugin do not fit together. Update both. |
+| "Phone sent invalid data" | Something else may answer at this address, so check the address and the port first. If they are right, update the app and the plugin. |
+| "Phone is not live" | Press "Go live" on the phone. |
+| "SRT is sent to another PC" | The phone sends SRT to one receiver only. Remove the source on the other PC, or close OBS there. The phone lets go after 5 seconds. If an address is typed in the app under "Address of the PC (optional)", the phone sends to that PC only: clear it, or type the address of this PC. |
+| "Browser Source is not available" | This OBS has no Browser Source. Choose SRT or NDI on the phone. |
+| "Media Source is not available" | This OBS has no Media Source. Choose WebRTC or NDI on the phone. |
+| "NDI is not available" or "NDI needs the free NDI 6 Runtime. ..." | Install the [NDI 6 Runtime](https://ndi.link/NDIRedistV6) and restart OBS, or choose WebRTC or SRT on the phone. |
+| "... No picture comes. Allow OBS in the Windows firewall for private networks and use the same network for the phone and this PC, or choose WebRTC or SRT on the phone." | Do what it says. The phone answers, but its NDI picture is blocked. |
+| "... The picture has stopped: ... Look at the phone, its NDI may have reached its time limit." | The phone's compressed NDI stops after 5 minutes. This is a limit of the phone app, and pressing "Go live" again does not help. Close the app completely and open it again, or use SRT or WebRTC. |
+| "OBS already has something called ... Give the phone another name in the app." | Two things in OBS cannot have the same name. Rename one of them. |
+
+| What you see | What to do |
+|---|---|
+| The status says "SRT, ..." but there is no picture | Allow incoming UDP on the SRT port in the Windows firewall, for private networks. Check that no other source or program uses the same port. |
+| The SRT picture breaks up | Raise the SRT latency on the phone. |
+| No sound from the phone | Turn on the microphone in the app. It is off at first. |
+| The phone source is missing in the audio mixer | This is normal. See [Known limits](#known-limits). |
+
+### NDI cameras
+
+| Message | What to do |
+|---|---|
+| "Looking for the NDI Runtime..." or "Starting..." | Wait a moment. |
+| "NDI needs the free NDI 6 Runtime. Download: ..., then restart OBS." | Install the runtime and restart OBS. |
+| "The NDI Runtime on this computer is too old. ..." | Install the NDI 6 Runtime and restart OBS. |
+| "The NDI Runtime is installed but OBS could not start it. Please install it again. ..." | Install it again and restart OBS. |
+| "NDI cannot run on this computer: the NDI Runtime does not support its processor." | This PC cannot use NDI. Use WebRTC or SRT for phones. |
+| "Choose a camera." | Open the source's properties and pick a camera under "Camera". OBS's log names each source without a camera: `NDI camera #1 ('name of the source'): no NDI sender is chosen. Choose one in the source's properties, under "Camera"`. It says so once, not at every change of another setting. |
+| "Connecting to the camera..." | Wait a few seconds. |
+| "The camera is not there. Waiting for it to come back." | Check the camera, its power and its cable. PC and camera must be on the same network. The source connects again by itself. |
+| "Connected, but the camera sends no pictures." | Look at the camera or the program that sends. |
+| "Not shown: disconnected to save work. It connects at once when shown." | This is normal when "Keep ready while hidden" is off. |
+| "The camera sends a picture format that cannot be shown (...)." or "The camera sends single fields; they are not shown." | Choose another video format on the camera. |
+| "Could not start receiving." | Restart OBS. If it stays, install the NDI 6 Runtime again. |
+
+| What you see | What to do |
+|---|---|
+| The camera is not in the list | Press "Refresh list". Allow OBS on private networks in the firewall. Put camera and PC on the same network. NDI groups are not supported. |
+| The picture freezes for up to 4 seconds and then disappears | The connection broke. The last picture stays for up to 4 seconds. Check the network. |
+| Sound and picture do not match | Untick "Smooth instead of lowest delay". If the sender itself hands over the picture later than the sound, the difference stays (about 60 ms with a test sender). |
+| The PC is too slow with many cameras | Untick "Keep ready while hidden" where you can, and look at the NTJ Doctor. |
+| In the log: "another plugin provides 'ndi_source'; NTJ Camera leaves it alone" | DistroAV is still installed. Remove it if you want this plugin to take over the old sources. |
+
+### The NDI output
+
+| Message | What to do |
+|---|---|
+| "Off. Nothing is sent and OBS is not slowed down." | Tick "Send OBS's picture and sound over NDI". |
+| "NDI needs the free NDI 6 Runtime. ..." or another text about the NDI Runtime | Do the same as for [NDI cameras](#ndi-cameras). The button "Download the NDI runtime" opens the download. |
+| "Ready, nobody is watching" | All is well. Open `COMPUTER (name)` on the other PC. |
+| "Sending 1080p30, about 113 Mbps for each receiver" | All is well. The number of receivers is not shown, because NDI counts a Windows receiver as two connections. |
+| "Each receiver takes about 113 Mbps at 1080p30." | Only information: how much network a receiver will need. |
+| "Starting, one moment" | Wait a few seconds. |
+| "The NDI source could not be started. Trying again." | The plugin tries again every few seconds. Check that no other program on this PC sends under the same name, or use another name. |
+| "Set Color Format to NV12 in OBS under Settings, Advanced. The current format (...) cannot be sent." | Do what it says. NV12, I420 and BGRA can be sent. |
+| "OBS uses the full colour range, but NDI receivers expect the limited one, so colours may look off. ..." | Set Color Range to Limited in OBS, under Settings, Advanced. |
+| "This PC was too busy for ... pictures. ..." | They are missing in the NDI picture only. The stream and the recording are not affected. Send 30 instead of 60, or close other programs. |
+| "In the NDI picture the sound is about ... ms behind the picture, ... Restarting OBS clears it." | It appears from 60 ms. The stream and the recording are in step. Restart OBS when the show allows it. |
+| "The NDI runtime is older than 6.4. Please update it: with older ones, closing a sender can hang." | Install the newest NDI 6 Runtime. |
+
+| What you see | What to do |
+|---|---|
+| The other PC does not see `COMPUTER (OBS)` | Same network? OBS allowed on private networks in the firewall? Output ticked? |
+| The picture stutters on the other PC | Use a cable, not Wi-Fi. Then try "1280x720" to save network. |
+| Moving pictures jerk a little at 30 pictures per second | Choose 60. See [Known limits](#known-limits). |
+| The device wants NDI HX | It cannot show this output. The plugin sends full NDI only. |
+| The video settings of OBS are grey | Somebody receives the NDI output. Turn the output off, or wait about 10 seconds after the last receiver has gone. |
+| Changes in the window are gone | The window was closed with Cancel. Use OK. |
+
+### Installing
+
+| Message | What to do |
+|---|---|
+| "OBS Studio was not found on this PC. The plugin needs OBS Studio 33.0 or later. Install the plugin anyway?" | Install OBS first. For a portable OBS, press Cancel and use the zip. |
+| "This PC has OBS Studio ... The plugin needs 33.0 or later. ..." | Update OBS, then run the installer again. |
+| "OBS Studio is still using the plugin. Close OBS Studio, then press Retry." | Close OBS and press Retry. |
+| "This PC does not have the free NDI 6 Runtime yet. ..." | Use the link on that page if you need NDI. |
+
+### The doctor's messages
+
+| Message | What to do |
+|---|---|
+| "Late frames are not checked yet. Press Check again in 10 seconds." | Do what it says. |
+| "OBS is streaming. Stop the stream first.", "OBS is recording. Stop the recording first." or "... is working. Stop it first." | "Measure this PC" does not run next to them. Measure when nothing is live. For "NTJ MCam is working. Stop it first." stop the live on the phones, switch off or unplug the NDI cameras, and untick the NDI output. |
+| "Stopped because OBS started streaming or recording. Nothing was kept." or "Stopped because ... started working. Nothing was kept." | Measure again when nothing is live. |
+| "... did not answer in a way the doctor understands, so its load is not counted. Update it to the newest version." | Install the newest version of that plugin. |
+| "The report could not be saved. Choose another file." | Choose another folder in "Report file". |
+
+## Known limits
+
+**Phones**
+
+- The connection to the phone is plain, without a password. Use it on a network that you trust.
+- The phone sends SRT to one receiver only. Two sources with the same SRT port cannot both receive.
+- The source keeps asking the phone also when it is not shown. For SRT this keeps your PC as the receiver. To free the place, remove the source or close OBS; the phone lets go after 5 seconds without a request.
+- The phone allows 6 connections at once for each PC. Each source uses one for a moment every second, so keep the number of phone sources small.
+- The phone source has no fader and no mute button of its own in the audio mixer, because OBS does not allow it for this kind of source. The phone's sound still reaches the mix. To silence it, turn off the microphone in the app or hide the source.
+- A name typed as the address is turned into an IPv4 address only.
+- One missed answer does not blank the picture. The phone counts as gone after 5 seconds without a good answer.
+- The phone's compressed NDI stops 5 minutes after the app first sent NDI, until the app is closed completely and opened again. The phone still tells OBS that it is live, but the status line says that the picture has stopped.
+
+**NDI cameras**
+
+- NDI finds cameras only when PC and camera are on the same network. NDI groups are not supported.
+- Cameras that connect in the first moments after OBS started wait together for their address for up to about 0.7 seconds. After that NDI looks for them itself. Later connections do not wait.
+- A sender that hands over the picture later than the sound (for example a phone that encodes first) can be out of step by that difference, about 60 ms with a test sender. The plugin does not correct this: normally it plays picture and sound as they arrive, and with "Smooth instead of lowest delay" it follows the sender's own time stamps. It does not read time codes. Look at a phone's lip sync once before the show.
+
+**NDI output**
+
+- Full NDI only. Devices and programs that take only NDI HX cannot show it.
+- Full NDI needs a cable and gigabit ports all the way. "1280x720" saves network, not processor.
+- With OBS at 60 pictures per second, the output at 30 and a camera of 30, about 1 picture in 9 was a repeat in a test. The two rhythms can meet at an unlucky moment. Choose 60 for moving pictures.
+- The sound follows OBS's own sound handling and is not held back to match the picture. A receiver that plays at once can hear it a little late. The window says so from 60 ms. The stream and the recording are not affected.
+- In OBS's colour format BGRA, empty parts of the program show black at the receiver (transparency is ignored).
+
+**Windows**
+
+- The installer is not signed, so Windows warns about it.
+
+---
+
+The rest of this page is for developers.
 
 ## How it works
 
-- One thread per source sends `POST /api/receiver` to the phone once a second, with `{"srtPort": N}`. The thread uses a small HTTP client on plain sockets (timeouts of 1 s, 3 s in total per request, answers of at most 64 KB).
-- The answer is untrusted. The plugin checks `app`, `api` and every field it uses (protocol, sizes 1 to 7680, latency 0 to 10000, NDI name). The phone address you type is checked too (letters, digits, dots and dashes, or an IPv6 address in brackets).
-- The phone only accepts an IP address in the `Host` header. If you type a name, the plugin turns it into an IPv4 address and uses that address everywhere, also in the Browser Source URL.
-- Depending on the answer, the plugin source holds one private child source:
+- One thread per phone source sends `POST /api/receiver` to the phone once a second, with `{"srtPort": N}`. It uses a small HTTP client on plain sockets (timeouts of 1 s, 3 s in total per request, answers of at most 64 KB). This HTTP interface belongs to the app and its description is not public.
+- A new address or SRT port is asked at once, or as soon as a request that is still running has ended. What the old phone said is forgotten, for the picture and for the doctor.
+- The answer is untrusted. The plugin checks `app`, `api` and every field it uses (protocol, sizes 1 to 7680, latency 0 to 10000, NDI name). The typed address is checked too (letters, digits, dots and dashes, or an IPv6 address in brackets).
+- The phone only accepts an IP address in the `Host` header. A typed name is turned into an IPv4 address, and that address is used everywhere, also in the Browser Source URL.
+- Depending on the answer, the source holds one private child source:
 
 | Phone sends | Child | Main settings |
 |---|---|---|
-| WebRTC | Browser Source | `http://<phone ip>:8080/`, size of the video |
-| SRT | Media Source (`ffmpeg_source`) | `srt://0.0.0.0:<SRT port>?mode=listener&latency=<ms * 1000>`, format `mpegts`, 1 MB buffer, no restart on activate, reconnect after 1 s, stays open when hidden |
-| NDI | this plugin's own source "NTJ Camera (NDI®)" (`ntj_ndi_source`) | the NDI name from the phone, lowest delay, stays connected when hidden |
+| WebRTC | Browser Source | `http://<phone ip>:<port>/` (port 8080 by default), size of the video |
+| SRT | Media Source (`ffmpeg_source`) | `srt://0.0.0.0:<SRT port>?mode=listener&latency=<ms * 1000>`, format `mpegts`, `fflags=nobuffer`, 0.5 s probing, 1 MB buffer, no restart on activate, reconnect after 1 s, stays open when hidden |
+| NDI | This plugin's own source "NTJ Camera (NDI®)" (`ntj_ndi_source`) | The NDI name from the phone, lowest delay, BT.709, stays connected when hidden |
 
 - The old child stays on screen until the new one has a picture, at most 5 seconds. Two SRT children never overlap (they would fight for the port), so for SRT the old one is closed first.
-- One failed poll does not blank the picture. The phone counts as gone after 5 seconds without a good answer. When the phone says `live: false`, nothing is shown.
-- The child is only recreated when something it uses has changed: protocol, size (WebRTC), latency, SRT port, NDI name or phone address.
+- A Browser Source gives no sign that the video plays. WebRTC counts as having a picture 1.5 seconds after the child is created.
+- When the phone says `live: false`, nothing is shown.
+- The child is only made again when something it uses has changed: protocol, size (WebRTC), latency, SRT port, NDI name or phone address.
+- libobs does not allow a composite source to have the audio flag. That is why the phone source has no fader. The audio of the child reaches the mix through `audio_render`.
+- Name lookups cannot be interrupted. If one hangs, the polling thread is let go 2 seconds after the source is removed. It touches no OBS state.
 - Decision logic (status in, clock in, child and status text out) is in `src/decision.cpp`. It has no libobs calls and is unit tested.
+- The NDI Runtime is loaded at run time from the user's installation. It is never linked and never shipped. While nobody watches the NDI output, its callbacks are not attached to OBS. A receiver that has gone is waited for 10 seconds before they are taken off.
+- In OBS's colour format BGRA the NDI output sends BGRX.
 
-## Files
+### Files
 
 ```
 LICENSE              GPL version 2 (the plugin is GPL-2.0-or-later)
 THIRD_PARTY_NOTICES.md
-.github/workflows/release.yml  manual build of the installer (see "Download")
+.github/workflows/release.yml  manual build of the installer (see "Build on GitHub")
 CMakeLists.txt
 src/decision.*       decision logic, no libobs
 src/http.*           HTTP client and response parser, no libobs
 src/poller.*         the polling thread, no libobs
 src/phone_client.*   the real request to the phone
 src/status_json.cpp  JSON to checked status (libobs obs_data)
-src/mcam-source.cpp  the OBS source
+src/mcam-source.cpp  the OBS source for the phone
 src/plugin-main.cpp  module entry
+src/exports.def, src/version.hpp.in  exported functions (Windows) and the version from CMakeLists.txt
 src/doctor_section.* the section of this plugin for the NTJ Doctor, no libobs
 src/ndi/runtime.*    finds and loads the NDI Runtime at run time, no libobs
 src/ndi/camera.*     the source "NTJ Camera (NDI®)" and the take-over of DistroAV's NDI source
@@ -57,8 +536,8 @@ src/ndi/output_logic.*, clock.*  decisions, texts and time handling of the above
 third_party/ndi-headers/  NDI's own headers (MIT licence), nothing else of the NDI SDK
 src/doctor/          the NTJ Doctor module, copied unchanged into every NTJ plugin (docs/doctor.md)
 data/locale/en-US.ini
-tests/unit_tests.cpp, tests/headless_test.cpp, tests/fake_phone.py
-tests/doctor_unit_tests.cpp, tests/doctor_headless_test.cpp, tests/fake_frontend.cpp
+tests/unit_tests.cpp, tests/headless_test.cpp, tests/srt_test.cpp, tests/fake_phone.py
+tests/doctor_unit_tests.cpp, tests/doctor_headless_test.cpp, tests/fake_frontend.cpp, tests/check.hpp
 tests/ndi_*_test.cpp, tests/fake_ndi.*  tests of the NDI parts, on a stand-in for NDI's library
 docs/doctor.md       contract of the doctor sections
 installer/windows.nsi  Windows installer (NSIS)
@@ -66,9 +545,11 @@ docker/              scripts that run inside the build containers
 build.sh             tests and builds, in Docker
 ```
 
-## Build and test
+## Building and testing
 
-Everything runs in Docker. Nothing is installed on the host. It needs Docker, network access and about 2.5 GB of free memory.
+Full builds for this project are made on GitHub, see [Build on GitHub](#build-on-github). The same script also works on your own PC.
+
+The builds and tests run in Docker, and nothing is installed on the host. The script needs Linux with Docker and Python 3 (it packs the zip), network access and about 2.5 GB of free memory.
 
 ```
 ./build.sh            # Linux tests and Windows build
@@ -78,7 +559,11 @@ Everything runs in Docker. Nothing is installed on the host. It needs Docker, ne
 
 Every container is limited to 1500 MB of memory and 2 CPUs. `build.sh` refuses to start when less than 2.5 GB is free or when a `flutter-cli` container is running.
 
-What `build.sh linux` does, in an Ubuntu 26.04 container (OBS 32.1.0 packages):
+The version number is in `CMakeLists.txt` (`project(... VERSION ...)`). The installer gets its name and version from it.
+
+### What `build.sh linux` does
+
+In an Ubuntu 26.04 container (OBS 32.1.0 packages):
 
 1. Builds with `-Wall -Wextra -Werror`.
 2. Runs the unit tests (address checks, answer validation, decisions, switching, HTTP parser, HTTP client against a local test server, poller thread) and the NDI unit tests (loading the runtime, also one that is too old, time handling, texts, network figures, name cleaning).
@@ -86,7 +571,9 @@ What `build.sh linux` does, in an Ubuntu 26.04 container (OBS 32.1.0 packages):
 4. Runs `tests/srt_test.cpp`: the plugin with OBS's real Media Source and a real SRT stream from ffmpeg. The picture and the sound (a sine as AAC mono 48 kHz, checked in OBS's mix) must arrive, follow a new size, a switch to WebRTC and back, and come back after 3 seconds without the phone.
 5. Runs `tests/doctor_unit_tests.cpp` (JSON and section checks, privacy, estimate, verdict, measuring plan) and `tests/doctor_headless_test.cpp`, twice (the menu owner is this plugin, or a newer copy of the doctor): real libobs and OBS's x264 encoder, a stand-in for the OBS user interface, two other plugins with good and broken sections, a real small measurement, cancelling, a plugin that starts working or OBS that starts streaming during a measurement, closing the window or OBS during a measurement, and the stream settings of OBS's Advanced output (the preset and bitrate in `streamEncoder.json`).
 
-What `build.sh windows` does, in a mingw-w64 container:
+### What `build.sh windows` does
+
+In a mingw-w64 container (the last step in a Wine container without network):
 
 1. Downloads the OBS 33.0.3 source release and the OBS 33.0.3 Windows x64 zip. Both are checked against a pinned SHA-256 and unpacked into their own directories. Nothing from them is run.
 2. Uses the headers of `libobs` and the frontend API from the sources and makes import libraries for `obs.dll` and `obs-frontend-api.dll` (taken from the Windows zip) with `gendef` and `dlltool`. It checks that `obs-frontend-api.dll` has every `obs_frontend_*` function that the plugin calls.
@@ -106,113 +593,28 @@ dist/windows/ntj-obs-mcam/ntj-obs-mcam.dll
 dist/windows/ntj-obs-mcam/data/locale/en-US.ini
 ```
 
-The Windows DLL has not been run in OBS on Windows. It is only compiled and checked as described above. The installer has only run in Wine. The version number is in `CMakeLists.txt` (`project(... VERSION ...)`) and the installer gets its name and version from it.
+Both plugin folders, the zip and the installer also have `LICENSE` and `THIRD_PARTY_NOTICES.md`.
 
-## Install on Windows
+### Build on GitHub
 
-You need OBS Studio 33.0 or later (64 bit): the plugin is built against OBS 33.0.3, and OBS refuses plugins built for a newer version than its own.
+Actions, "release", "Run workflow" (command line: `gh workflow run release.yml --ref <branch or tag>`). The workflow is manual only and has no automatic trigger. It runs the Linux tests and the Windows build and keeps the installer, the zip and the SHA-256 file as an artifact named `<plugin>-<version>-<commit>`. GitHub deletes the artifact after 1 day.
 
-1. For NDI (receiving an NDI camera, sending OBS over NDI, or a phone that sends NDI): install the free **NDI 6 Runtime** from NDI: <https://ndi.link/NDIRedistV6> (it downloads `NDI 6 Runtime.exe` from downloads.ndi.tv; link checked on 2026-12-24). It is not part of our installer. WebRTC and SRT do not need it. To see whether it is there, open a new Command Prompt and type `echo %NDI_RUNTIME_DIR_V6%`: a folder means yes, the same text again means no.
-2. Close OBS.
-3. Run `ntj-obs-mcam-<version>-windows-x64-installer.exe`. Windows warns about an unknown publisher, because the installer is not signed: choose "More info", then "Run anyway". If the runtime is missing, the last page of the installer says so and has a link to it.
-4. Start OBS. In the log (Help, Log Files) look for `[ntj-obs-mcam] version 0.1.0 (own NDI, no DistroAV needed) loaded`. The version number stays 0.1.0 for every build, so the text in brackets tells this build from an older installer with the same file name; if the line ends with `loaded` right after the version, it is an old build. If you installed the runtime after OBS was started, restart OBS.
-5. Windows asks to allow OBS through the firewall for SRT and NDI. Allow it on private networks. SRT needs incoming UDP on the SRT port (default 9999).
+Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also creates a draft release with the same files. A draft stays invisible until a maintainer publishes it.
 
-Run a newer installer to update. Remove the plugin in the Windows settings, under installed apps: "NTJ MCam for OBS Studio". `/S` installs or removes without questions. DistroAV is not needed. NDI® is a registered trademark of Vizrt NDI AB, <https://ndi.video/>.
+## What was tested
 
-Without the installer, for example for a portable OBS: unpack `ntj-obs-mcam-windows-x64.zip` and copy the folder `ntj-obs-mcam` to `C:\ProgramData\obs-studio\plugins\`, or to the folder `plugins` inside a portable OBS. The result must be `...\plugins\ntj-obs-mcam\ntj-obs-mcam.dll` and `...\plugins\ntj-obs-mcam\data\locale\en-US.ini`.
+| Part | Tested | Not tested |
+|---|---|---|
+| Windows DLL | Compiled and checked. The plugin was tried in the real `obs.dll` in Wine: camera to OBS to NDI output to receiver, with the OpenGL renderer. | OBS on real Windows, NDI HX on Windows, the D3D11 renderer, a graphics card |
+| Installer | In Wine only | Real Windows |
+| Phone source | On Linux with a stand-in for the phone, and with OBS's real Media Source (OBS 32.1.0) and a real SRT stream | A real phone, the real Browser Source, Wi-Fi |
+| SRT settings (`fflags=nobuffer`, 0.5 s probing) | On one PC: first picture after about 1 second in FFmpeg and 2 seconds in OBS, no growing delay in 12 seconds | A phone on Wi-Fi |
+| NDI receiving, sending, take-over, window | In a real libobs against a stand-in for NDI's library. The real NDI 6 library (6.4.0.2) by loading it, sending and receiving by name and by address, between processes and between Windows and Linux. | A real network or Wi-Fi, a real phone or NDI camera, OBS's own window (menu, dialogs, hotkey) |
+| NTJ Doctor | On Linux with real libobs and x264, and a stand-in for OBS's menu and window | OBS on Windows (also the graphics adapter name and the low priority of the measurement there); Quick Sync, AMF and NVENC on real hardware |
 
-## Use
+The doctor never tries NVENC: its soft encoder asks OBS for the mix of its video, and OBS crashes when it gets a video of our own.
 
-1. In OBS add a source: "NTJ MCam Phone".
-2. Type the phone address: an IP address, or a name, with `:port` if the port is not 8080. The app on the phone shows it at the top left, for example `Cam 1 (192.168.1.24:8080)`; type only the part in brackets. While it is missing, the status line and OBS's log say "Enter the phone address".
-3. Leave the SRT port at 9999, or change it if another program uses it. It is sent to the phone with every request.
-4. The status line in the properties shows what happens: "Phone not reachable", "Phone is not live", "WebRTC, 1280 x 720", "SRT, 1280 x 720, 120 ms", "NDI, 1280 x 720", "NDI is not available", "SRT is sent to another PC" and so on. The name of the phone stands in front of it, for example "Cam 1: NDI, 1280 x 720". The line is read when the properties open. Press "Refresh status" to read it again.
-5. With several phones, give each a name in the app (sending settings, "Name of this camera") and press "Name this source after the phone". Then OBS's source list shows "Cam 1", "Cam 2" and so on.
-6. On the phone, press "Go live" and pick the protocol. Changing it while live switches the picture by itself.
-
-## Receive an NDI camera
-
-1. Install the NDI 6 Runtime (see "Install on Windows") and start OBS.
-2. Add a source: "NTJ Camera (NDI®)".
-3. Pick the camera in the list "Camera". The names look like `COMPUTER (Camera name)`. If it is not in the list, press "Refresh list". You can also type the name.
-4. The text under the settings says what happens: "Receiving 1920x1080 at 30.0 fps", "The camera is not there. Waiting for it to come back.", or that the runtime is missing, with the link to it. When the runtime turns up later (you installed it while the window was open), the window updates itself.
-
-Settings: "Keep ready while hidden" is on by default. It keeps the connection open and the picture decoded when the source is not shown, so a cut to it has a picture at once, also after minutes in another scene. It costs network and processor for each camera, so untick it on a slow PC or with many cameras; an unticked camera disconnects about 10 seconds after it was last shown and needs a moment to connect again. "Play the sound of this camera" (on by default) switches the camera's sound off. "Smooth instead of lowest delay" trades some delay for smoother motion; in this mode the sound can come some tens of milliseconds before the picture (measured 48 to 108 ms with the real NDI library), so leave it off when lip sync matters. "Sound gain" and "Ask for hardware decoding" are there for the cases that need them. The source follows NDI's own picture format by itself ("Automatic"); the automatic colour is BT.709 at every size, as NDI's own library does it, and BT.601 can be chosen by hand.
-
-The camera's own sound comes with the picture, and OBS's mixer controls it (volume, mute).
-
-If the camera's connection breaks for a moment, the last picture stays for up to 4 seconds. After that the source shows nothing until the camera is back. While no camera is picked, or the runtime is missing, the text under the settings says so. OBS's log also names each source that has no camera picked ("no NDI sender is chosen").
-
-The phone source above uses this same source for NDI. You do not need to add it yourself for a phone.
-
-## Send OBS over NDI
-
-1. Install the NDI 6 Runtime and start OBS.
-2. Open Tools, "NTJ NDI output".
-3. Tick "Send OBS's picture and sound over NDI". The default NDI name is `OBS`: receivers see `COMPUTER (OBS)`. Change "NDI name" if you want another one, then press "Use this name" (or close the window): a new name is only used then, because receivers lose the picture while the source is made again under it. The name is cleaned (no `/ \ : * ? " < > | ( )`, at most 40 characters).
-4. Choose "Pictures per second" (30 is recommended), "Picture size" (OBS's own size, or 1280x720 to use less network) and the sound level (as in OBS, or +20 dB).
-5. Tick "Start sending when OBS starts" if you want it on at every start. A hotkey "NTJ NDI output on/off" is in OBS's settings, under Hotkeys.
-
-The window shows the state: "Off", "Ready, nobody is watching", or "Sending 1080p30, about 113 Mbps for each receiver" (the number of receivers is not shown: NDI counts a Windows receiver as two connections). If the NDI source cannot be made, the window says so in red and tries again every few seconds. The settings are kept per PC in OBS's configuration folder for this plugin (a portable OBS uses its own folder); the hotkey is kept in the scene collection. While nobody watches, the output does nothing and OBS is not slowed down. It sends OBS's program picture (what the stream and recording get) and OBS's main sound mix. While it sends, OBS locks its video settings (size, frame rate, colour format).
-
-To check that it works: on another PC with NDI Tools (free from NDI, <https://ndi.video/>) open "Studio Monitor" and choose `COMPUTER (OBS)`, or add an "NTJ Camera (NDI®)" source in a second OBS.
-
-Windows asks about the firewall when something connects the first time. Allow OBS on private networks. PC and receiver must be on the same network.
-
-## Move from DistroAV
-
-You have removed DistroAV from OBS (or you will). Do this:
-
-1. Install the NDI 6 Runtime from <https://ndi.link/NDIRedistV6> if this PC does not have it.
-2. Close OBS.
-3. Run our installer.
-4. Open OBS. Your old scenes with DistroAV's "NDI Source" show their cameras again by themselves. This plugin takes the source over and finds the camera by the name that was saved in the scene. A camera whose sound was switched off there stays off. A source that was hidden keeps its connection ready, as before (see "Keep ready while hidden" above). In the source list the type is called "NDI® Source (taken over by NTJ Camera)".
-5. Look at each camera once: picture and sound. If a camera is not there, open its properties, choose it again and press "Refresh list".
-6. To send OBS over NDI again: Tools, "NTJ NDI output". Type the name you used before in DistroAV (for example `OBS PGM`), press "Use this name" and tick "Start sending when OBS starts". Receivers that looked for `COMPUTER (OBS PGM)` find it again by that name. DistroAV's output setting is not taken over: it must be set here again.
-
-What does not come over:
-
-- DistroAV's NDI output setting (see step 6).
-- DistroAV's filters. There is no preview output, no output of a single source or scene and no output groups here. A scene that has such a filter shows no error, but the filter does nothing.
-- DistroAV's own settings.
-
-If DistroAV is installed again: do not use both. Remove DistroAV first. When OBS finds the NDI source type already provided by another plugin, this plugin leaves that type alone and the old sources then belong to DistroAV; the new source "NTJ Camera (NDI®)" works on its own either way. Two NDI outputs with the same name cannot both send, so only one plugin may send as `OBS`.
-
-If you remove this plugin, scenes keep the settings of the taken-over sources, so DistroAV finds them again.
-
-## Doctor
-
-Tools, "NTJ Doctor" opens a window that tells in plain English what this PC and this OBS can do and what the settings of the NTJ plugins cost: a verdict (Fine, Tight, Too much for this PC) with one piece of advice; processor, memory, graphics adapter (and whether OBS draws in software), free disk; OBS's canvas, frame rate, encoder and its lagged, skipped and dropped frames; which encoders exist (Quick Sync, NVENC, AMF, x264), NDI, SRT and Browser Source; and, per plugin, processor share, upload, download, disk per hour and how long the free space lasts, with cheaper choices and their saving. For this plugin the download of each phone is shown, with a note that full NDI does not fit through a home router.
-
-- "Check again" reads everything again. "Save report" writes a text file (no keys, addresses or user names; the disk is shown as a drive only).
-- "Measure this PC" encodes about 20 seconds at most of synthetic pictures with the real encoders and replaces the rough estimates with measured numbers. It is refused while OBS streams or records, can be cancelled, and runs at low priority. Results are kept per processor and OBS version.
-- Without a measurement the figures are marked "a rough estimate".
-- While the window is closed the doctor runs nothing. One entry appears in the menu even when several NTJ plugins are installed. How it works and how a plugin adds its section: `docs/doctor.md`.
-
-## Limits
-
-- The Doctor was not seen in OBS on Windows, and the hardware encoders (Quick Sync, AMF) were not run on real hardware. NVENC is never tried by the doctor: its soft encoder asks OBS for the mix of its video and OBS crashes when it gets a video of our own. The graphics adapter name and the low priority of the measurement on Windows are untested. On Linux it was tested with real libobs and x264 and a stand-in for OBS's menu and window.
-- Untested on Windows, with a real phone, and with the real Browser Source. On Linux it was tested with the real Media Source (OBS 32.1.0, part of `build.sh`).
-- The NDI parts (receiving, sending, the take-over, the window) are tested in a real libobs against a stand-in for NDI's library. The real NDI 6 library (6.4.0.2) was tried by loading it, sending and receiving by name and by address, between processes and between Windows and Linux, and with the plugin in the real `obs.dll` in Wine (OpenGL renderer, camera to OBS to NDI output to receiver). It was not tried on real Windows, with the D3D11 renderer, a graphics card, a real network or Wi-Fi, a real phone or NDI camera, or OBS's window (menu, dialogs, hotkey). Treat the first run on the real PC as a test, and keep the stream's scenes safe until you have seen each camera.
-- A sender that hands over the picture later than the sound (a phone that encodes first) can be out of sync by that difference, about 60 ms measured with a test sender; the plugin keeps the sender's own time stamps and does not read its time codes. Look at a phone's lip sync once before the show.
-- Sending at 30 pictures per second from OBS at 60 with a 30 fps camera in the program repeated about 1 picture in 9 in a test (the two rhythms meet at an unlucky phase). Choose 60 for moving pictures.
-- On Linux, compressed NDI (HX) needs FFmpeg 7's `libavcodec.so.61`; with another version the NDI library itself sends a picture saying "Video decoder not found", and the status line still says "Receiving". Not seen on Windows, which was not tried with HX.
-- Cameras that connect in the first moments after OBS started (all at once) wait together for their address, up to about 0.7 seconds, then NDI's own discovery; later connections do not wait. On Linux the NDI runtime also needs the package `libavahi-client3`; Linux is only used for the tests here.
-- NDI out is full NDI only. Devices and programs that take only compressed NDI (NDI HX) cannot show it.
-- Full NDI needs a lot of network: about 113 Mbps at 1080p30, 137 Mbps at 1080p60, 75 Mbps at 720p30 and 103 Mbps at 720p60 for each receiver (measured with one receiver; other sizes in proportion). That means a network cable and gigabit ports and cables all the way to the receiver. Wi-Fi is too slow. "1280x720" in the output window saves network, not processor.
-- The sound of the NDI output follows OBS's own sound handling and is not held back to match the picture. A receiver that plays at once can hear it a little late. The window says so when it is 60 ms or more behind, and then restarting OBS clears it. The stream and the recording are not affected. In OBS's colour format BGRA the picture goes out as BGRX (alpha ignored), so empty parts of the program show black.
-- The phone's compressed NDI stops after 5 minutes in the phone app (a limit of the phone app). The picture then stops while the phone still says it is live. The status line says that the picture has stopped.
-- NDI discovery needs PC and camera on the same network. NDI groups are not supported.
-- libobs does not allow a composite source to have the audio flag. The audio of the child reaches the mix, but this source has no fader or mute button of its own in the audio mixer. Use the volume of the scene item or the child, or hide the source. The sound of the phone's microphone comes with the video in every protocol and is turned on in the app (it is off at first, and the stream is silent until then).
-- A Browser Source gives no sign that the video plays. WebRTC counts as having a picture 1.5 seconds after the child is created.
-- The SRT settings (`fflags=nobuffer`, 0.5 s probing) were tried on one PC only: the first picture came after about 1 second in FFmpeg and 2 seconds in OBS, and the delay did not grow in 12 seconds. They have not been tried with a phone on Wi-Fi. Raise the latency on the phone if the picture breaks up.
-- Two plugin sources with the same SRT port cannot both receive. The phone sends SRT to one receiver only.
-- A name is resolved to an IPv4 address only. An IPv6 address can be typed in brackets.
-- The source keeps asking the phone while it exists, also when it is not shown. For SRT this keeps this PC as the receiver of the phone. Remove the source or close OBS to free the place; the phone drops a receiver after 5 seconds of silence.
-- The phone allows 6 connections at once per PC. Each source uses one for a moment every second, so keep the number of sources small.
-- Name lookups cannot be interrupted. If one hangs, the polling thread is let go 2 seconds after the source is removed. It touches no OBS state.
-- The connection is plain HTTP without login, as in the contract. Use it on a trusted network.
+Linux is only used for the tests here. There the NDI runtime also needs the package `libavahi-client3`, and compressed NDI (HX) needs FFmpeg 7's `libavcodec.so.61`. With another version the NDI library itself sends a picture that says "Video decoder not found", and the status line still says "Receiving". This was not seen on Windows, where HX was not tried.
 
 ## Licence
 
