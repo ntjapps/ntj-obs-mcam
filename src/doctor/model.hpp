@@ -64,7 +64,7 @@ struct EncoderInfo {
 };
 
 struct Ways {
-	bool ndi = false;     // NDI source of DistroAV
+	bool ndi = false;     // a source that receives NDI: the one of NTJ MCam, or DistroAV's
 	bool media = false;   // Media Source, for SRT
 	bool browser = false; // Browser Source, for WebRTC
 };

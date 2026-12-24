@@ -657,6 +657,9 @@ static void test_estimate()
 	rx.height = 1080;
 	rx.fps = 30;
 	CHECK(std::fabs(estimate_workload(rx, ctx).cores - 6.0 * 2.0736 * 30 / 1000) < 1e-6);
+	rx.kind = Kind::Send; // measured: 0.29 of a thread for full NDI of 1920x1080 at 30
+	CHECK(std::fabs(estimate_workload(rx, ctx).cores - 0.29) < 0.01);
+	CHECK(parse_kind("send") == Kind::Send);
 
 	// a measurement replaces the table; at the same size and rate it is "measured", at another it is calculated
 	Measured m;
@@ -1601,7 +1604,7 @@ static void test_view()
 		avail += l.text + "\n";
 	CHECK(contains(avail, "x264 (processor): ready"));
 	CHECK(contains(avail, "Intel Quick Sync: this OBS cannot use it here"));
-	CHECK(contains(avail, "NDI cameras (DistroAV): not installed. Only needed if you use NDI."));
+	CHECK(contains(avail, "NDI cameras: NTJ MCam is missing. Only needed if you use NDI."));
 	CHECK(contains(avail, "SRT cameras: "));
 	CHECK(contains(avail, "WebRTC cameras: "));
 	CHECK(!contains(avail, "obs_")); // no internal ids in the window

@@ -128,6 +128,7 @@ struct Availability {
 	bool browser = true;
 	bool media = true;
 	bool ndi = true;
+	std::string ndi_text; // why NDI does not work here, "" when it does
 };
 
 // What the poller knows about the phone.

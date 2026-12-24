@@ -39,6 +39,7 @@ double work_percent(double reading_percent, int logical, int physical);
 double x264_ms_per_mp(const std::string &preset);
 constexpr double kHardwareMsPerMp = 2.5;      // copy to the encoder from memory, driver
 constexpr double kReceiveMsPerMp = 6.0;       // decode and copy of a picture that arrives
+constexpr double kSendMsPerMp = 4.7;          // full NDI of a picture that OBS has, measured on an i3-6100T
 constexpr double kComposeMsPerMp = 1.2;       // a picture made in memory from one that OBS has; no renderer involved
 constexpr double kCanvasMsPerMp = 1.0;        // an extra canvas, drawn by a graphics card
 constexpr double kSoftwareCanvasMsPerMp = 30.0; // the same drawn on the processor

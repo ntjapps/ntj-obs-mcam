@@ -376,16 +376,20 @@ static void test_decide()
 	{ // ndi
 		Decision d = decide(cfg(), seen(status_of(Protocol::Ndi), t0), t0, all);
 		CHECK_STR(d.status, "NDI, 1280 x 720");
-		CHECK_STR(d.child->source_id, "ndi_source");
+		CHECK_STR(d.child->source_id, "ntj_ndi_source");
 		CHECK_STR(find(*d.child, "ndi_source_name")->str, "PIXEL-8 (NTJ MCam)");
-		CHECK_EQ(find(*d.child, "latency")->num, 2);
-		CHECK_EQ(find(*d.child, "ndi_behavior")->num, 0);
+		CHECK_EQ(find(*d.child, "ntj_keep_ready")->num, 1);
+		CHECK_EQ(find(*d.child, "ntj_colorspace")->num, 2); // the phone app sends BT.709 at every size
 	}
 	{ // missing source types
 		Availability none;
 		none.browser = none.media = none.ndi = false;
 		Decision d = decide(cfg(), seen(status_of(Protocol::Ndi), t0), t0, none);
-		CHECK_STR(d.status, "DistroAV is not installed");
+		CHECK_STR(d.status, "NDI is not available");
+		CHECK(!d.child);
+		none.ndi_text = "NDI needs the runtime.";
+		d = decide(cfg(), seen(status_of(Protocol::Ndi), t0), t0, none);
+		CHECK_STR(d.status, "NDI needs the runtime.");
 		CHECK(!d.child);
 		d = decide(cfg(), seen(status_of(Protocol::WebRtc), t0), t0, none);
 		CHECK_STR(d.status, "Browser Source is not available");
@@ -463,7 +467,7 @@ static void test_switcher()
 	const ChildSpec web = spec(Protocol::WebRtc, "browser_source", "url", "http://a/");
 	const ChildSpec srt = spec(Protocol::Srt, "ffmpeg_source", "input", "srt://0.0.0.0:9999");
 	const ChildSpec srt2 = spec(Protocol::Srt, "ffmpeg_source", "input", "srt://0.0.0.0:10000");
-	const ChildSpec ndi = spec(Protocol::Ndi, "ndi_source", "ndi_source_name", "X");
+	const ChildSpec ndi = spec(Protocol::Ndi, "ntj_ndi_source", "ndi_source_name", "X");
 
 	{ // first child goes on screen at once
 		Switcher sw;
@@ -1100,6 +1104,57 @@ static void test_doctor_section()
 	s = build_doctor_section({a, a}, "0.1.0");
 	for (const auto &n : s.notes)
 		CHECK(n.level != ntj::doctor::Level::Warning);
+
+	// NDI: nothing is said while nobody uses it, even when the runtime is missing
+	DoctorNdi none;
+	none.runtime = NdiRuntime::Missing;
+	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0", none);
+	CHECK(s.workloads.size() == 1 && !has(all_notes(s), "NDI"));
+	// a phone with NDI and no runtime is a warning
+	s = build_doctor_section({ndi}, "0.1.0", none);
+	CHECK(has(all_notes(s), "the free NDI 6 Runtime is not installed"));
+	CHECK(s.notes.back().level == ntj::doctor::Level::Warning);
+	// cameras of the same size are one line; one that is not connected costs nothing
+	DoctorNdi many;
+	many.runtime = NdiRuntime::Ready;
+	DoctorCamera cam;
+	cam.connected = true;
+	cam.width = 1920;
+	cam.height = 1080;
+	cam.fps = 29.97;
+	DoctorCamera small = cam, away = cam;
+	small.width = 1280;
+	small.height = 720;
+	away.connected = false;
+	many.cameras = {cam, small, cam, away};
+	s = build_doctor_section({}, "0.1.0", many);
+	CHECK_EQ(s.workloads.size(), static_cast<size_t>(2));
+	CHECK(s.workloads[0].count == 2 && s.workloads[0].width == 1920 && s.workloads[0].active);
+	CHECK(s.workloads[1].count == 1 && s.workloads[1].width == 1280);
+	CHECK(has(all_notes(s), "is not known"));
+	// the output is planned while nobody watches, and its load is not the upload to the internet
+	DoctorNdi out;
+	out.runtime = NdiRuntime::UpdateAdvised;
+	out.output_on = true;
+	out.output_width = 1920;
+	out.output_height = 1080;
+	out.output_fps = 30;
+	out.output_kbps = 113000;
+	s = build_doctor_section({}, "0.1.0", out);
+	CHECK(s.workloads.size() == 1 && s.workloads[0].kind == ntj::doctor::Kind::Send && !s.workloads[0].active);
+	CHECK(has(all_notes(s), "about 113 Mbps in your local network for each receiver"));
+	CHECK(has(all_notes(s), "Version 6.4 or later is best."));
+	CHECK(s.network_up_kbps == 0);
+	out.output_receivers = 1;
+	s = build_doctor_section({}, "0.1.0", out);
+	CHECK(s.workloads[0].active);
+	{ // nothing is cut or refused on the way to the doctor
+		ntj::doctor::ParseResult p = ntj::doctor::parse_section(ntj::doctor::section_to_json(s), "mcam");
+		CHECK(p.ok && p.problems.empty() && p.section.notes.size() == s.notes.size());
+		for (size_t i = 0; i < s.notes.size() && i < p.section.notes.size(); i++)
+			CHECK_STR(p.section.notes[i].text, s.notes[i].text);
+		CHECK(p.section.workloads.size() == 1 && p.section.workloads[0].kind == ntj::doctor::Kind::Send);
+	}
 
 	// what the doctor receives is what was built, and says nothing about an address
 	s = build_doctor_section(three, "0.1.0");

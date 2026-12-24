@@ -1,14 +1,15 @@
 // Loads the built plugin into a real libobs (no user interface) and drives it
 // against the fake phone in tests/fake_phone.py.
 //
-// The Browser, Media and NDI sources of OBS are not in the Linux test image,
+// The Browser and Media sources of OBS are not in the Linux test image,
 // so this program registers stand-ins with the same ids. They record the
 // settings they are created with, and say they have a picture only a while
 // after they are created. Everything else is the real libobs: the plugin
 // source, its private children, the active-child handling, the video thread
-// that ticks the source and the audio thread that mixes it.
+// that ticks the source and the audio thread that mixes it. NDI is the plugin's
+// own code on the stand-in NDI library of tests/fake_ndi.cpp.
 //
-// usage: headless_test <plugin.so> <plugin data dir> <fake phone port>
+// usage: headless_test <plugin.so> <plugin data dir> <fake phone port> <dir of the stand-in NDI library>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -22,16 +23,23 @@
 
 #include "../src/decision.hpp"
 #include "../src/http.hpp"
+#include "fake_ndi.hpp"
 
 // Xlib defines macros such as Bool and None, so it comes after our own headers.
 #include <obs-nix-platform.h>
 #include <obs.h>
+#include <obs-frontend-api.h>
 #include <util/base.h>
 #include <util/bmem.h>
 #include <util/platform.h>
 #include <X11/Xlib.h>
 
 using mcam::now_ms;
+
+extern "C" {
+void fake_fire_event(int event); // tests/fake_frontend.cpp
+size_t fake_event_callbacks(void);
+}
 
 static int g_pass = 0, g_fail = 0;
 static void note(const char *fmt, ...)
@@ -170,7 +178,7 @@ static int count_events(const char *id, bool created)
 	return n;
 }
 static int alive(const char *id) { return count_events(id, true) - count_events(id, false); }
-static int alive_all() { return alive("browser_source") + alive("ffmpeg_source") + alive("ndi_source"); }
+static int alive_all() { return alive("browser_source") + alive("ffmpeg_source") + fake_ndi_receiver_count(); }
 static size_t mark()
 {
 	std::lock_guard<std::mutex> lk(g_mx);
@@ -208,6 +216,35 @@ static bool wait_until(const std::function<bool()> &f, int timeout_ms)
 	}
 	return f();
 }
+
+// ------------------------------------------------------------------ an NDI camera
+
+// Sends picture and sound to whoever receives this NDI source, 30 times a second.
+struct NdiCamera {
+	explicit NdiCamera(const char *name)
+		: thread([this, name] {
+			  while (run) {
+				  FakeNdiVideoSpec v;
+				  v.xres = 1280;
+				  v.yres = 720;
+				  fake_ndi_push_video_to_source(name, &v);
+				  FakeNdiAudioSpec a;
+				  a.no_samples = 1600;
+				  a.level = 0.25f;
+				  fake_ndi_push_audio_to_source(name, &a);
+				  std::this_thread::sleep_for(std::chrono::milliseconds(33));
+			  }
+		  })
+	{
+	}
+	~NdiCamera()
+	{
+		run = false;
+		thread.join();
+	}
+	std::atomic<bool> run{true};
+	std::thread thread;
+};
 
 // -------------------------------------------------------------------- audio
 
@@ -299,8 +336,8 @@ static bool setting_bool(const std::string &json, const char *key)
 
 int main(int argc, char **argv)
 {
-	if (argc != 4) {
-		std::printf("usage: headless_test <plugin.so> <plugin data dir> <fake phone port>\n");
+	if (argc != 5) {
+		std::printf("usage: headless_test <plugin.so> <plugin data dir> <fake phone port> <dir of the stand-in NDI library>\n");
 		return 2;
 	}
 	const char *plugin_path = argv[1];
@@ -308,6 +345,7 @@ int main(int argc, char **argv)
 	g_phone_port = std::atoi(argv[3]);
 	const std::string phone_addr = "127.0.0.1:" + std::to_string(g_phone_port);
 
+	setenv("NDI_RUNTIME_DIR_V6", "/nonexistent", 1); // NDI is not installed at first
 	base_set_log_handler(log_handler, nullptr);
 	step("start libobs with video and audio");
 	CHECK(obs_startup("en-US", nullptr, nullptr));
@@ -350,6 +388,9 @@ int main(int argc, char **argv)
 	if (mr != MODULE_SUCCESS)
 		return 1;
 	CHECK(obs_init_module(module));
+	CHECK(obs_get_source_output_flags("ndi_source") == 0);
+	obs_post_load_modules();
+	CHECK(obs_get_source_output_flags("ndi_source") != 0, "scenes made with DistroAV are not taken over");
 	CHECK(std::string(obs_source_get_display_name("ntj_mcam_source") ? obs_source_get_display_name("ntj_mcam_source") : "") ==
 	      "NTJ MCam Phone");
 
@@ -374,7 +415,8 @@ int main(int argc, char **argv)
 		CHECK(!setting_bool(e.json, "shutdown") && !setting_bool(e.json, "restart_when_active"));
 		CHECK(setting_bool(e.json, "reroute_audio"));
 	}
-	CHECK(alive("ffmpeg_source") == 0 && alive("ndi_source") == 0);
+	CHECK(alive("ffmpeg_source") == 0 && fake_ndi_receiver_count() == 0);
+	CHECK(fake_ndi_initialized() == 0, "the NDI library was loaded although nobody uses NDI");
 	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
 
 	step("the source takes the name of the phone, unless OBS already has it");
@@ -479,22 +521,72 @@ int main(int argc, char **argv)
 	obs_data_release(settings);
 	CHECK(wait_until([&] { return alive("ffmpeg_source") == 1 && count_events("ffmpeg_source", true) == 3; }, 3000));
 
-	step("NDI without DistroAV: nothing is shown and the status says why");
+	step("NDI without the NDI runtime: nothing is shown and the status says what to install");
+	const char *ndi_phone = "FAKE-PHONE (NTJ MCam)";
 	phone("{\"protocol\":\"ndi\",\"ndi\":{\"source\":\"FAKE-PHONE (NTJ MCam)\"}}");
-	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: DistroAV is not installed"; }, 3000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([&] {
+		      return status_of(src) == "Fake Phone: NDI needs the free NDI 6 Runtime. Download: https://ndi.link/NDIRedistV6, then restart OBS.";
+	      }, 3000), "status '%s'", status_of(src).c_str());
 	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
 
-	step("NDI with DistroAV");
-	register_stub("ndi_source");
-	m = mark();
-	CHECK(wait_until([&] { return alive("ndi_source") == 1; }, 3000));
-	{
-		Event e;
-		CHECK(find_event(m, "ndi_source", true, e));
-		CHECK(setting(e.json, "ndi_source_name") == "FAKE-PHONE (NTJ MCam)");
-		CHECK(setting_int(e.json, "latency") == 2 && setting_int(e.json, "ndi_behavior") == 0);
-	}
+	step("the runtime is installed while OBS runs: the plugin receives by itself");
+	fake_ndi_add_source(ndi_phone, nullptr);
+	setenv("NDI_RUNTIME_DIR_V6", argv[4], 1);
+	CHECK(wait_until([&] { return fake_ndi_receiver_find(ndi_phone) != 0; }, 14000), "no receiver for the phone");
+	CHECK(fake_ndi_receiver_count() == 1, "%d receivers", fake_ndi_receiver_count());
 	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+
+	step("the phone answers, but its NDI picture does not come");
+	CHECK(wait_until([&] { return status_of(src).find("No picture comes. Allow OBS in the Windows firewall") != std::string::npos; }, 8000),
+	      "status '%s'", status_of(src).c_str());
+	{
+		g_peak = 0;
+		NdiCamera camera(ndi_phone);
+		CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 3000), "status '%s'", status_of(src).c_str());
+		CHECK(wait_until([] { return g_peak > 0.2f; }, 4000), "no sound from the NDI camera, peak %f", (double)g_peak.load());
+
+		step("from NDI to SRT and back: the old picture stays until the new one is there");
+		m = mark();
+		phone("{\"protocol\":\"srt\",\"srt\":{\"toYou\":true}}");
+		CHECK(wait_until([] { return alive("ffmpeg_source") == 1; }, 3500));
+		CHECK(fake_ndi_receiver_count() == 1, "the NDI child went too early");
+		CHECK(wait_until([] { return fake_ndi_receiver_count() == 0; }, 4000));
+		phone("{\"protocol\":\"ndi\"}");
+		CHECK(wait_until([&] { return fake_ndi_receiver_find(ndi_phone) != 0; }, 3500));
+		CHECK(wait_until([] { return alive("ffmpeg_source") == 0; }, 3500));
+		CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+
+		step("the phone still says it is live, but its NDI picture stops: the status says so");
+		camera.run = false; // the thread stops pushing; it is joined at the end of this block
+		CHECK(wait_until([&] { return status_of(src).find("The picture has stopped") != std::string::npos; }, 20000), "status '%s'",
+		      status_of(src).c_str());
+		CHECK(status_of(src).find("No picture comes") == std::string::npos, "status '%s'", status_of(src).c_str());
+		{
+			NdiCamera again(ndi_phone);
+			CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 6000), "status '%s'", status_of(src).c_str());
+		}
+	}
+
+	step("a source of a scene made with DistroAV");
+	{
+		const char *other = "OTHER-PC (Camera)";
+		fake_ndi_add_source(other, nullptr);
+		settings = obs_data_create();
+		obs_data_set_string(settings, "ndi_source_name", other);
+		obs_data_set_int(settings, "ndi_bw_mode", 0);
+		obs_source_t *old = obs_source_create("ndi_source", "Old camera", settings, nullptr);
+		obs_data_release(settings);
+		CHECK(old != nullptr);
+		obs_source_inc_showing(old);
+		CHECK(wait_until([&] { return fake_ndi_receiver_find(other) != 0; }, 3000));
+		{
+			NdiCamera camera(other);
+			CHECK(wait_until([&] { return obs_source_get_width(old) == 1280 && obs_source_get_height(old) == 720; }, 3000));
+		}
+		obs_source_dec_showing(old);
+		obs_source_release(old);
+		CHECK(wait_until([&] { return fake_ndi_receiver_find(other) == 0; }, 3000));
+	}
 
 	step("SRT sent to another PC: nothing is shown");
 	phone("{\"protocol\":\"srt\",\"srt\":{\"toYou\":false}}");
@@ -648,11 +740,21 @@ int main(int argc, char **argv)
 		obs_data_release(log);
 	}
 
+	step("OBS closes");
+	fake_fire_event(OBS_FRONTEND_EVENT_EXIT);
+	CHECK(fake_ndi_receiver_count() == 0);
+	CHECK(fake_ndi_initialized() == 1); // until the plugin is unloaded
+
 	step("shut libobs down");
 	obs_remove_raw_audio_callback(0, raw_audio, nullptr);
 	obs_shutdown();
 	long leaks = bnum_allocs();
 	CHECK(leaks == 0, "libobs reports %ld leaked allocations", leaks);
+	CHECK(fake_ndi_initialized() == 1, "the NDI library is left open on purpose at unload (no destroy)");
+	char ndi_error[256] = "";
+	fake_ndi_last_error(ndi_error, sizeof(ndi_error));
+	CHECK(fake_ndi_error_count() == 0, "wrong use of the NDI library: %s", ndi_error);
+	CHECK(fake_event_callbacks() == 0, "%zu callbacks of the plugin are left in OBS's window", fake_event_callbacks());
 	XCloseDisplay(dpy);
 
 	std::printf("%d checks passed, %d failed\n", g_pass, g_fail);

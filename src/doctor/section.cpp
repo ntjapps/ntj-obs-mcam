@@ -29,6 +29,7 @@ const char *kind_name(Kind k)
 	case Kind::Compose: return "compose";
 	case Kind::Canvas: return "canvas";
 	case Kind::Receive: return "receive";
+	case Kind::Send: return "send";
 	}
 	return "encode";
 }
@@ -57,7 +58,7 @@ const char *level_name(Level l)
 
 std::optional<Kind> parse_kind(const std::string &s)
 {
-	for (Kind k : {Kind::Encode, Kind::Compose, Kind::Canvas, Kind::Receive}) {
+	for (Kind k : {Kind::Encode, Kind::Compose, Kind::Canvas, Kind::Receive, Kind::Send}) {
 		if (s == kind_name(k))
 			return k;
 	}

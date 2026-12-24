@@ -52,11 +52,15 @@ echo "obs.def lists $exported obs_* functions"
 grep -q '^obs_register_source' "$work/implib/obs.def"
 grep -q '^video_output_open' "$work/implib/obs.def"
 grep -q '^obs_output_begin_data_capture' "$work/implib/obs.def"
-# Everything of the frontend that the doctor calls.
-for f in obs_frontend_add_tools_menu_item obs_frontend_open_source_properties obs_frontend_streaming_active \
-  obs_frontend_recording_active obs_frontend_get_streaming_output obs_frontend_get_profile_config obs_frontend_get_current_profile_path; do
+# Every frontend function that any source file of the plugin calls (found by searching src/ for calls), so a new
+# call cannot slip in without being checked against the real obs-frontend-api.dll.
+# (grep finds nothing -> exit 1, which pipefail would turn into a silent stop: the test below gives the message.)
+used=$( { grep -rhoE '\bobs_frontend_[a-z0-9_]+ *\(' /src/src || true; } | tr -d ' (' | sort -u)
+[ -n "$used" ] || { echo "FAIL: found no obs_frontend_* calls to check"; exit 1; }
+for f in $used; do
   grep -q "^$f\$" "$work/implib/obs-frontend-api.def" || { echo "FAIL: obs-frontend-api.dll does not export $f"; exit 1; }
 done
+echo "obs-frontend-api.dll exports all of: $(echo $used)"
 
 echo "== build"
 cmake -S /src -B "$work/build" -G Ninja \

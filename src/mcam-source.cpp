@@ -11,6 +11,8 @@
 #include "decision.hpp"
 #include "doctor_section.hpp"
 #include "http.hpp"
+#include "ndi/camera.hpp"
+#include "ndi/runtime.hpp"
 #include "phone_client.hpp"
 #include "poller.hpp"
 
@@ -23,6 +25,8 @@ constexpr const char *kStatus = "status";
 constexpr const char *kRefresh = "refresh";
 constexpr const char *kUseName = "use_name";
 constexpr int64_t kStepIntervalMs = 100;
+constexpr int64_t kRuntimeRetryMs = 10000;
+constexpr int64_t kNdiDarkMs = 5000;
 constexpr int kFallbackWidth = 1280;
 constexpr int kFallbackHeight = 720;
 
@@ -47,6 +51,7 @@ struct McamSource {
 	mcam::Switcher switcher;
 	std::atomic<int64_t> last_step_ms{0};
 	std::string logged_status;
+	int64_t ndi_dark_since_ms = 0; // the phone sends NDI, but its picture has not come yet
 };
 
 // Every source that exists, so that the doctor can ask each one. Costs nothing while the doctor is closed.
@@ -70,8 +75,37 @@ mcam::Availability availability()
 	mcam::Availability a;
 	a.browser = obs_get_source_output_flags("browser_source") != 0;
 	a.media = obs_get_source_output_flags("ffmpeg_source") != 0;
-	a.ndi = obs_get_source_output_flags("ndi_source") != 0;
+	const ntj::ndi::RuntimeInfo ndi = ntj::ndi::runtime_info();
+	a.ndi = ndi.state == ntj::ndi::RuntimeState::Ready;
+	a.ndi_text = ndi.text;
 	return a;
+}
+
+// The NDI runtime is loaded when the first phone says that it sends NDI, on the polling thread: loading a DLL can
+// take a while and must not hold up OBS's video thread. While it is missing it is looked for again now and then, so
+// that installing it is noticed.
+void load_ndi_for_phone()
+{
+	static std::atomic<int64_t> last_try_ms{0};
+	const ntj::ndi::RuntimeState state = ntj::ndi::runtime_info().state;
+	if (state == ntj::ndi::RuntimeState::NotTried) {
+		ntj::ndi::load_runtime();
+		return;
+	}
+	if (state != ntj::ndi::RuntimeState::Missing)
+		return;
+	const int64_t now = mcam::now_ms();
+	int64_t last = last_try_ms;
+	if (now - last >= kRuntimeRetryMs && last_try_ms.compare_exchange_strong(last, now))
+		ntj::ndi::load_runtime();
+}
+
+mcam::FetchResult fetch_and_prepare(const mcam::Settings &settings, const mcam::PhoneAddress &address, const std::atomic<bool> &stop)
+{
+	mcam::FetchResult r = mcam::fetch_receiver(settings, address, stop);
+	if (r.failure == mcam::Failure::None && r.status.live && r.status.protocol == mcam::Protocol::Ndi && !stop)
+		load_ndi_for_phone();
+	return r;
 }
 
 obs_source_t *create_child(const mcam::ChildSpec &spec)
@@ -121,7 +155,7 @@ void *mcam_create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *s = new McamSource();
 	s->self = source;
-	s->poller = std::make_unique<mcam::Poller>(mcam::fetch_receiver, mcam::resolve_ipv4);
+	s->poller = std::make_unique<mcam::Poller>(fetch_and_prepare, mcam::resolve_ipv4);
 	mcam_update(s, settings);
 	std::lock_guard<std::mutex> lk(g_sources_lock);
 	g_sources.push_back(s);
@@ -219,6 +253,31 @@ obs_properties_t *mcam_properties(void *data)
 	return props;
 }
 
+// The phone answers over HTTP, but its NDI picture does not come, or has stopped: another part of the network can
+// block NDI alone, and the phone's own NDI can run out of time. Judged by the camera's picture now, not by the size
+// it remembers.
+std::string ndi_problem(McamSource *s, const mcam::Decision &d, int64_t now)
+{
+	obs_source_t *child = s->pending ? s->pending : s->current;
+	if (!d.child || d.child->protocol != mcam::Protocol::Ndi || !child) {
+		s->ndi_dark_since_ms = 0;
+		return std::string();
+	}
+	const ntj::ndi::CameraStats st = ntj::ndi::camera_stats(child);
+	if (st.width > 0) {
+		s->ndi_dark_since_ms = 0;
+		return std::string();
+	}
+	if (!s->ndi_dark_since_ms)
+		s->ndi_dark_since_ms = now;
+	if (now - s->ndi_dark_since_ms < kNdiDarkMs)
+		return std::string();
+	if (st.received > 0)
+		return ". The picture has stopped: " + st.text + " Look at the phone, its NDI may have reached its time limit.";
+	return ". No picture comes. Allow OBS in the Windows firewall for private networks and use the same network for the "
+	       "phone and this PC, or choose WebRTC or SRT on the phone.";
+}
+
 void mcam_tick(void *data, float)
 {
 	auto *s = static_cast<McamSource *>(data);
@@ -230,6 +289,7 @@ void mcam_tick(void *data, float)
 	mcam::Snapshot snap = s->poller->snapshot();
 	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
 	std::string status = d.phone_name.empty() ? d.status : d.phone_name + ": " + d.status;
+	status += ndi_problem(s, d, now);
 	{
 		std::lock_guard<std::mutex> lk(s->lock);
 		s->status = status;

@@ -60,6 +60,25 @@ void fake_set_recording(bool on);
 void fake_set_profile(const char *dir, const char *mode, const char *encoder_id);
 }
 
+// The plugin has other entries in the menu too, so a test names the one it means.
+static size_t menu_entries(const std::string &name)
+{
+	size_t n = 0;
+	for (size_t i = 0; i < fake_menu_count(); i++)
+		n += name == fake_menu_name(i);
+	return n;
+}
+
+static void menu_click(const std::string &name)
+{
+	for (size_t i = 0; i < fake_menu_count(); i++) {
+		if (name == fake_menu_name(i)) {
+			fake_menu_click(i);
+			return;
+		}
+	}
+}
+
 static int g_pass = 0, g_fail = 0;
 static void check(bool ok, const std::string &what)
 {
@@ -437,8 +456,8 @@ int main(int argc, char **argv)
 	size_t threads_before = thread_count();
 	obs_post_load_modules(); // the plugin's module function
 	post_load();             // the test's copy
-	CHECK(fake_menu_count() == 1);
-	CHECKM(std::string(fake_menu_name(0)) == "NTJ Doctor", fake_menu_name(0));
+	CHECK(menu_entries("NTJ Doctor") == 1);
+	CHECK(menu_entries("NTJ NDI output") == 1);
 	CHECK(thread_count() == threads_before);
 	CHECK(threads_named("ntj-doctor") == 0);
 	CHECK(fake_windows_opened() == 0);
@@ -453,7 +472,7 @@ int main(int argc, char **argv)
 	threads_before = thread_count();
 
 	step("the menu entry opens the window, served by the owner");
-	fake_menu_click(0);
+	menu_click("NTJ Doctor");
 	CHECK(fake_windows_opened() == 1);
 	obs_source_t *win = fake_window_source();
 	CHECK(win != nullptr);
@@ -467,7 +486,7 @@ int main(int argc, char **argv)
 	for (const char *part : {"## This PC", "Processor: ", "Processor use now: ", "Memory: ", "Graphics: ", "## OBS", "Version: ",
 				 "Canvas 640x360, output 640x360, 30 frames per second", "## Available",
 				 "x264 (processor): ready", "Intel Quick Sync: this OBS cannot use it here",
-				 "NDI cameras (DistroAV): not installed. Only needed if you use NDI.", "## Plugins", "NTJ MCam: installed, version ",
+				 "NDI cameras: possible, with the free NDI 6 Runtime", "## Plugins", "NTJ MCam: installed, version ",
 				 "NTJ Vertical: installed, version 0.2.0", "NTJ Capture: installed, version 0.3.1", "## Impact of NTJ MCam",
 				 "No phone can be reached.",
 				 "Phone 1 cannot be reached now. For its load 1280x720 at 30 frames per second is assumed.",
@@ -659,7 +678,7 @@ int main(int argc, char **argv)
 
 	step("the measurement is kept for this processor and this OBS version: a new window knows it at once");
 	obs_source_t *again = nullptr;
-	fake_menu_click(0);
+	menu_click("NTJ Doctor");
 	again = fake_window_source();
 	CHECK(again != nullptr && again != win);
 	if (again) {
@@ -966,7 +985,7 @@ int main(int argc, char **argv)
 	}
 
 	step("the window opens again after that");
-	fake_menu_click(0);
+	menu_click("NTJ Doctor");
 	win = fake_window_source();
 	CHECK(win && contains(window_text(win), "## This PC"));
 

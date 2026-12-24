@@ -53,8 +53,60 @@ if(WIN32)
   target_link_libraries(doctor_core PUBLIC advapi32)
 endif()
 
+# Own NDI (src/ndi). The user's NDI runtime is loaded at run time; only NDI's MIT headers are used here.
+# ndi_core has no libobs calls, so its parts are unit tested on their own.
+add_library(ndi_headers INTERFACE)
+target_include_directories(ndi_headers SYSTEM INTERFACE third_party/ndi-headers)
+add_library(ndi_core STATIC src/ndi/runtime.cpp src/ndi/clock.cpp src/ndi/output_logic.cpp)
+target_include_directories(ndi_core PUBLIC src)
+target_compile_options(ndi_core PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+  target_compile_options(ndi_core PRIVATE -fvisibility=hidden)
+endif()
+target_link_libraries(ndi_core PUBLIC ndi_headers Threads::Threads ${CMAKE_DL_LIBS})
+if(WIN32)
+  target_link_libraries(ndi_core PUBLIC advapi32)
+endif()
+
+if(NTJ_BUILD_TESTS OR NTJ_BUILD_HEADLESS_TEST)
+  # A stand-in for NDI's own library, with the file name of the real one. fake_ndi_v5 plays a runtime that is too old.
+  foreach(variant "" "_v5")
+    add_library(fake_ndi${variant} SHARED tests/fake_ndi.cpp)
+    target_include_directories(fake_ndi${variant} PUBLIC tests)
+    target_compile_options(fake_ndi${variant} PRIVATE -Wall -Wextra)
+    if(NOT WIN32)
+      target_compile_options(fake_ndi${variant} PRIVATE -fvisibility=hidden)
+    endif()
+    target_link_libraries(fake_ndi${variant} PRIVATE ndi_headers Threads::Threads)
+    set_target_properties(fake_ndi${variant} PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake_ndi${variant}
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake_ndi${variant})
+    if(WIN32)
+      set_target_properties(fake_ndi${variant} PROPERTIES OUTPUT_NAME Processing.NDI.Lib.x64 PREFIX "")
+    else()
+      set_target_properties(fake_ndi${variant} PROPERTIES OUTPUT_NAME ndi SOVERSION 6)
+    endif()
+  endforeach()
+  target_compile_definitions(fake_ndi_v5 PRIVATE FAKE_NDI_V5_ONLY)
+endif()
+
 if(NTJ_BUILD_TESTS)
   enable_testing()
+
+  add_executable(ndi_runtime_test tests/ndi_runtime_test.cpp)
+  target_compile_options(ndi_runtime_test PRIVATE -Wall -Wextra)
+  target_include_directories(ndi_runtime_test PRIVATE tests)
+  target_link_libraries(ndi_runtime_test PRIVATE ndi_core)
+  add_dependencies(ndi_runtime_test fake_ndi fake_ndi_v5)
+  add_test(NAME ndi_runtime_test COMMAND ndi_runtime_test $<TARGET_FILE_DIR:fake_ndi> $<TARGET_FILE_DIR:fake_ndi_v5>)
+
+  foreach(name ndi_clock_test ndi_output_logic_test)
+    add_executable(${name} tests/${name}.cpp)
+    target_compile_options(${name} PRIVATE -Wall -Wextra)
+    target_link_libraries(${name} PRIVATE ndi_core)
+    add_test(NAME ${name} COMMAND ${name})
+  endforeach()
+
   add_executable(unit_tests tests/unit_tests.cpp)
   target_compile_options(unit_tests PRIVATE -Wall -Wextra)
   target_link_libraries(unit_tests PRIVATE mcam_core)
@@ -108,11 +160,13 @@ if(NTJ_BUILD_PLUGIN)
     src/plugin-main.cpp
     src/mcam-source.cpp
     src/phone_client.cpp
-    src/status_json.cpp)
+    src/status_json.cpp
+    src/ndi/camera.cpp
+    src/ndi/output.cpp)
   set_target_properties(ntj-obs-mcam PROPERTIES PREFIX "")
   target_include_directories(ntj-obs-mcam PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_compile_options(ntj-obs-mcam PRIVATE -Wall -Wextra)
-  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs obs_for_plugin)
+  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs ndi_core obs_for_plugin)
 
   if(WIN32)
     target_link_options(ntj-obs-mcam PRIVATE
@@ -149,11 +203,22 @@ if(NTJ_BUILD_HEADLESS_TEST)
 
   add_executable(headless_test tests/headless_test.cpp)
   target_compile_options(headless_test PRIVATE -Wall -Wextra)
-  target_link_libraries(headless_test PRIVATE mcam_core obs_core fake_frontend ${X11_LIBRARY})
+  target_link_libraries(headless_test PRIVATE mcam_core obs_core fake_frontend fake_ndi ${X11_LIBRARY})
+  target_include_directories(headless_test PRIVATE $<TARGET_PROPERTY:OBS::obs-frontend-api,INTERFACE_INCLUDE_DIRECTORIES>)
 
   add_executable(srt_test tests/srt_test.cpp)
   target_compile_options(srt_test PRIVATE -Wall -Wextra)
   target_link_libraries(srt_test PRIVATE mcam_core obs_core fake_frontend ${X11_LIBRARY})
+
+  # The NDI camera and the NDI output in a real libobs, on the stand-in NDI library.
+  foreach(name ndi_camera_test ndi_output_test)
+    add_executable(${name} tests/${name}.cpp)
+    target_compile_options(${name} PRIVATE -Wall -Wextra)
+    target_include_directories(${name} PRIVATE tests $<TARGET_PROPERTY:OBS::obs-frontend-api,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_link_libraries(${name} PRIVATE ndi_core doctor_core obs_core fake_frontend fake_ndi ${X11_LIBRARY})
+  endforeach()
+  target_sources(ndi_camera_test PRIVATE src/ndi/camera.cpp) # the test plays the output
+  target_sources(ndi_output_test PRIVATE src/ndi/output.cpp)
 
   add_executable(doctor_headless_test tests/doctor_headless_test.cpp)
   target_compile_options(doctor_headless_test PRIVATE -Wall -Wextra)

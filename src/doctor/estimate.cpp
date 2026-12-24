@@ -93,6 +93,8 @@ double table_ms_per_mp(const Workload &w, const Context &ctx)
 		return ctx.software_render ? kSoftwareCanvasMsPerMp : kCanvasMsPerMp;
 	case Kind::Receive:
 		return kReceiveMsPerMp;
+	case Kind::Send:
+		return kSendMsPerMp;
 	}
 	return 0;
 }

@@ -1,6 +1,7 @@
 #include "doctor_section.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace mcam {
 
@@ -38,7 +39,75 @@ int phone_bitrate_kbps(int width, int height, int fps)
 	return std::min(kbps, 20000);
 }
 
-ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version)
+// The NDI part. It uses only one workload for all cameras of the same size, because a section has a limited number.
+static void add_ndi(ntj::doctor::Section &s, const DoctorNdi &ndi, bool phones_use_ndi)
+{
+	using namespace ntj::doctor;
+	int connected = 0;
+	for (const DoctorCamera &c : ndi.cameras) {
+		if (!c.connected || c.width <= 0 || c.height <= 0)
+			continue;
+		connected++;
+		double fps = c.fps > 0 ? c.fps : 30;
+		auto same = std::find_if(s.workloads.begin(), s.workloads.end(), [&](const Workload &w) {
+			return w.label == "NDI cameras" && w.width == c.width && w.height == c.height && std::fabs(w.fps - fps) < 0.5;
+		});
+		if (same != s.workloads.end()) {
+			same->count++;
+			continue;
+		}
+		Workload w;
+		w.kind = Kind::Receive;
+		w.label = "NDI cameras";
+		w.width = c.width;
+		w.height = c.height;
+		w.fps = fps;
+		w.active = true;
+		s.workloads.push_back(w);
+	}
+	if (connected > 0)
+		s.notes.push_back({Level::Advice, "How much the NDI cameras need on the network is not known: about 10 Mbps each with NDI HX, "
+						  "100 Mbps and more with full NDI."});
+	if (ndi.output_on && ndi.output_width > 0 && ndi.output_height > 0) {
+		Workload w;
+		w.kind = Kind::Send;
+		w.label = "NDI output";
+		w.width = ndi.output_width;
+		w.height = ndi.output_height;
+		w.fps = ndi.output_fps;
+		w.active = ndi.output_receivers > 0;
+		s.workloads.push_back(w);
+		s.notes.push_back({Level::Advice, "The NDI output needs about " + mbps(ndi.output_kbps) +
+						  " in your local network for each receiver, so use a network cable. It does not use "
+						  "the internet upload."});
+	}
+
+	if (!phones_use_ndi && ndi.cameras.empty() && !ndi.output_on)
+		return; // nobody uses NDI, so its runtime does not matter
+	switch (ndi.runtime) {
+	case NdiRuntime::Missing:
+		s.notes.push_back({Level::Warning, "NDI is used, but the free NDI 6 Runtime is not installed. The settings of an "
+						   "NTJ Camera (NDI) source show where to get it."});
+		break;
+	case NdiRuntime::TooOld:
+		s.notes.push_back({Level::Warning, "NDI is used, but the NDI Runtime on this PC is older than version 6. The settings of an "
+						   "NTJ Camera (NDI) source show where to get the new one."});
+		break;
+	case NdiRuntime::CannotLoad:
+		s.notes.push_back({Level::Warning, "NDI is used, but the NDI Runtime does not run on this PC."});
+		break;
+	case NdiRuntime::UpdateAdvised:
+		s.notes.push_back({Level::Advice, "The NDI Runtime works, but a newer one closes connections more reliably. Version 6.4 or "
+						  "later is best."});
+		break;
+	case NdiRuntime::NotTried:
+	case NdiRuntime::Ready:
+		break;
+	}
+}
+
+ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,
+					  const DoctorNdi &ndi)
 {
 	using namespace ntj::doctor;
 	Section s;
@@ -126,6 +195,7 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 						  "Full NDI is far above " + std::to_string(kFullNdiMbps) +
 						  " Mbps. Full NDI does not fit through a home router."});
 	}
+	add_ndi(s, ndi, any_ndi);
 	if (down_kbps > 25000)
 		s.notes.push_back({Level::Warning, "The phones send about " + mbps(down_kbps) +
 							   " together. Wi-Fi at home may not carry that; use fewer phones or a smaller picture."});

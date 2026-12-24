@@ -5,9 +5,11 @@
 #include <util/bmem.h>
 #include <util/config-file.h>
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -24,6 +26,8 @@ bool g_streaming = false;
 bool g_recording = false;
 config_t *g_profile = nullptr;
 std::string g_profile_dir;
+std::vector<std::pair<obs_frontend_event_cb, void *>> g_events;
+std::vector<std::pair<obs_frontend_save_cb, void *>> g_saves;
 } // namespace
 
 extern "C" {
@@ -79,7 +83,49 @@ char *obs_frontend_get_current_profile_path(void)
 	return g_profile_dir.empty() ? nullptr : bstrdup(g_profile_dir.c_str());
 }
 
+void obs_frontend_add_event_callback(obs_frontend_event_cb cb, void *data)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	g_events.emplace_back(cb, data);
+}
+
+void obs_frontend_remove_event_callback(obs_frontend_event_cb cb, void *data)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	g_events.erase(std::remove(g_events.begin(), g_events.end(), std::make_pair(cb, data)), g_events.end());
+}
+
+void obs_frontend_add_save_callback(obs_frontend_save_cb cb, void *data)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	g_saves.emplace_back(cb, data);
+}
+
+void obs_frontend_remove_save_callback(obs_frontend_save_cb cb, void *data)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	g_saves.erase(std::remove(g_saves.begin(), g_saves.end(), std::make_pair(cb, data)), g_saves.end());
+}
+
 // ---- what a test calls
+
+// What OBS tells its plugins, on the calling thread. A callback may remove itself.
+__attribute__((visibility("default"))) void fake_fire_event(int event)
+{
+	std::vector<std::pair<obs_frontend_event_cb, void *>> copy;
+	{
+		std::lock_guard<std::mutex> lk(g_mx);
+		copy = g_events;
+	}
+	for (auto &e : copy)
+		e.first(static_cast<enum obs_frontend_event>(event), e.second);
+}
+
+__attribute__((visibility("default"))) size_t fake_event_callbacks(void)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	return g_events.size() + g_saves.size();
+}
 
 __attribute__((visibility("default"))) size_t fake_menu_count(void)
 {

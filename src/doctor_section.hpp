@@ -33,6 +33,29 @@ constexpr int kFullNdiMbps = 100;
 // The phones of all "NTJ MCam Phone" sources that exist now. Defined in mcam-source.cpp (libobs).
 std::vector<DoctorPhone> doctor_phones();
 
-ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version);
+// What the doctor is told about NDI: the runtime, the NDI cameras that are not phones, and the NDI output.
+struct DoctorCamera {
+	bool connected = false;
+	int width = 0;
+	int height = 0;
+	double fps = 0;
+};
+enum class NdiRuntime { NotTried, Ready, UpdateAdvised, Missing, TooOld, CannotLoad };
+struct DoctorNdi {
+	NdiRuntime runtime = NdiRuntime::NotTried;
+	std::vector<DoctorCamera> cameras;
+	bool output_on = false;
+	int output_receivers = 0;
+	int output_width = 0;
+	int output_height = 0;
+	double output_fps = 0;
+	int output_kbps = 0; // for one receiver
+};
+
+// Defined in plugin-main.cpp (libobs).
+DoctorNdi doctor_ndi();
+
+ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,
+					  const DoctorNdi &ndi = DoctorNdi());
 
 } // namespace mcam

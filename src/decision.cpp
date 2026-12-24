@@ -378,14 +378,11 @@ static ChildSpec ndi_child(const PhoneStatus &st)
 {
 	ChildSpec c;
 	c.protocol = Protocol::Ndi;
-	c.source_id = "ndi_source";
+	c.source_id = "ntj_ndi_source"; // src/ndi/camera.hpp; decision.cpp stays free of libobs and NDI
 	c.settings = {
 		Setting::string("ndi_source_name", st.ndi_source),
-		Setting::integer("ndi_bw_mode", 0),       // highest quality
-		Setting::integer("latency", 2),           // lowest latency
-		Setting::integer("ndi_behavior", 0),      // keep the receiver running when hidden
-		Setting::integer("ndi_behavior_timeout", 1), // keep the last picture
-		Setting::boolean("ndi_audio", true),
+		Setting::boolean("ntj_keep_ready", true), // a cut to a hidden phone must not wait for a connection
+		Setting::integer("ntj_colorspace", 2), // the phone app sends BT.709 at every size, also below 576 lines
 	};
 	return c;
 }
@@ -476,7 +473,7 @@ Decision decide(const Settings &settings, const Observation &obs, int64_t now, c
 		break;
 	case Protocol::Ndi:
 		if (!avail.ndi) {
-			d.status = "DistroAV is not installed";
+			d.status = avail.ndi_text.empty() ? "NDI is not available" : avail.ndi_text;
 			return d;
 		}
 		d.status = "NDI, " + size;

@@ -198,7 +198,7 @@ std::vector<EncoderInfo> collect_encoders()
 Ways collect_ways()
 {
 	Ways w;
-	w.ndi = obs_get_source_output_flags("ndi_source") != 0;
+	w.ndi = obs_get_source_output_flags("ntj_ndi_source") != 0 || obs_get_source_output_flags("ndi_source") != 0;
 	w.media = obs_get_source_output_flags("ffmpeg_source") != 0;
 	w.browser = obs_get_source_output_flags("browser_source") != 0;
 	return w;

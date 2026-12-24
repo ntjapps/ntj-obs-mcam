@@ -79,7 +79,7 @@ Workload fields:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `kind` | string | `encode` (a video encoder), `compose` (a picture made in memory from one that OBS already has; the renderer is not involved), `canvas` (an extra canvas that draws sources again; OBS draws it at **its own** frame rate, so give OBS's rate as `fps`), `receive` (a picture that arrives from outside and is decoded). |
+| `kind` | string | `encode` (a video encoder), `compose` (a picture made in memory from one that OBS already has; the renderer is not involved), `canvas` (an extra canvas that draws sources again; OBS draws it at **its own** frame rate, so give OBS's rate as `fps`), `receive` (a picture that arrives from outside and is decoded), `send` (a picture that OBS already has, compressed and sent over the local network with NDI). |
 | `label` | string | At most 48 bytes. |
 | `count` | int | How many of these. |
 | `width`, `height` | int | Picture size. |
@@ -101,7 +101,7 @@ Note fields: `level` (`ok`, `advice` or `warning`) and `text` (at most 240 bytes
 Example:
 
 ```json
-{"plugin":"mcam","plugin_version":"0.1.0","contract":1,
+{"plugin":"mcam","plugin_version":"0.2.0","contract":1,
  "state":"2 phones reached, 1 live.",
  "workloads":[{"kind":"receive","label":"Cam 1 (SRT)","count":1,"width":1280,"height":720,"fps":30,"bitrate_kbps":6000,"active":true}],
  "network_down_kbps":6000,
@@ -113,6 +113,8 @@ A plugin may add fields: doctors ignore what they do not know. A change that old
 ## Section of NTJ MCam
 
 Each phone source is one `receive` workload of the size and frame rate the phone reports. A phone that is configured but cannot be reached now is counted too (not running, so planned) with its last known picture, or 1280x720 at 30 when nothing is known, and a note says so. The download of one phone is a rough figure from its size: about 10 Mbps at 1080p, 6 Mbps at 720p, 3 Mbps below that, 1.5 times that above 35 frames per second, at most 20 Mbps. The notes say that WebRTC and SRT are about 10 Mbps (at most 20) and that NDI HX3 is about 10 Mbps while full NDI is far above 100 Mbps and "does not fit through a home router". The phone does not tell OBS which NDI it sends, so the plugin gives the advice and not a figure. No address of a phone appears anywhere in the section.
+
+Other NDI cameras ("NTJ Camera (NDI)" and sources taken over from DistroAV) are one `receive` workload each while they are connected, with their real size and rate; how much they need on the network is not known, and a note says so. The NDI output is one `send` workload while it is switched on: `active` only while somebody is watching. Its network load is a note and not part of the upload figure, because it stays in the local network. When NDI is used and the NDI 6 Runtime is missing, too old or does not run, a warning says so.
 
 ## What is measured and how the estimate is made
 
@@ -129,6 +131,7 @@ Core-milliseconds per picture, per megapixel of picture:
 | x264 | ultrafast 5, superfast 8, veryfast 13, faster 20, fast 27, medium 40, slow 75, slower 140, veryslow 250, placebo 400 |
 | Hardware encoder (Quick Sync, NVENC, AMF), pictures taken from memory | 2.5 |
 | Receive and decode | 6 |
+| Send full NDI | 4.7 (measured on an i3-6100T: 0.29 of a thread for 1080p at 30, 0.53 at 60) |
 | Compose (made in memory) | 1.2, with or without a graphics adapter (about 2.5 ms for a 1080x1920 picture) |
 | Canvas (drawn by the renderer) | 1.0 with a graphics adapter, 30 when OBS draws in software; at OBS's frame rate |
 

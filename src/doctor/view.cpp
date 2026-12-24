@@ -91,6 +91,9 @@ std::string workload_details(const Workload &w)
 	case Kind::Receive:
 		s = std::to_string(w.count) + (w.count == 1 ? " incoming picture" : " incoming pictures");
 		break;
+	case Kind::Send:
+		s = std::to_string(w.count) + (w.count == 1 ? " picture sent over NDI" : " pictures sent over NDI");
+		break;
 	}
 	if (w.width > 0 && w.height > 0)
 		s += ", " + size_text(w.width, w.height);
@@ -228,7 +231,8 @@ Block available_block(const Model &m)
 		}
 		add(b, line, tone);
 	}
-	add(b, std::string("NDI cameras (DistroAV): ") + (m.ways.ndi ? "installed" : "not installed. Only needed if you use NDI."));
+	add(b, std::string("NDI cameras: ") +
+		       (m.ways.ndi ? "possible, with the free NDI 6 Runtime" : "NTJ MCam is missing. Only needed if you use NDI."));
 	add(b, std::string("SRT cameras: ") + (m.ways.media ? "possible" : "the Media Source is missing. Only needed if you use SRT."));
 	add(b, std::string("WebRTC cameras: ") +
 		       (m.ways.browser ? "possible" : "the Browser Source is missing. Only needed if you use WebRTC."));

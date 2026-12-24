@@ -21,6 +21,14 @@ cmake --install "$work/build" --strip
 echo "== unit tests"
 timeout 120 "$work/build/unit_tests"
 timeout 120 "$work/build/doctor_unit_tests"
+timeout 120 "$work/build/ndi_clock_test"
+timeout 120 "$work/build/ndi_output_logic_test"
+timeout 120 "$work/build/ndi_runtime_test" "$work/build/fake_ndi" "$work/build/fake_ndi_v5"
+
+echo "== NDI camera and NDI output in a real libobs, on a stand-in NDI library"
+timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_camera_test" fake "$work/build/fake_ndi"
+timeout 120 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_camera_test" fake "$work/build/fake_ndi" distroav-first
+timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_output_test" "$work/build/fake_ndi"
 
 echo "== integration test against the fake phone, in a real libobs"
 port=18080
@@ -32,7 +40,7 @@ timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
   "$work/build/headless_test" \
   /out/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so \
   /out/linux/ntj-obs-mcam/data \
-  "$port"
+  "$port" "$work/build/fake_ndi"
 
 echo "== SRT test: OBS's real Media Source and a real stream"
 timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \

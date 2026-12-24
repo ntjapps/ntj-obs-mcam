@@ -15,7 +15,7 @@ constexpr int kContract = 1;
 const std::vector<std::string> &known_plugins();
 bool is_known_plugin(const std::string &name);
 
-enum class Kind { Encode, Compose, Canvas, Receive };
+enum class Kind { Encode, Compose, Canvas, Receive, Send };
 enum class Encoder { None, X264, QuickSync, Nvenc, Amf };
 enum class Level { Ok, Advice, Warning };
 
@@ -30,6 +30,7 @@ const char *level_name(Level l);
 //   compose  a picture made in memory from one that OBS already has
 //   canvas   an extra canvas that draws sources again
 //   receive  a picture that arrives from outside and is decoded
+//   send     a picture that OBS already has, compressed and sent over the local network with NDI
 struct Workload {
 	Kind kind = Kind::Encode;
 	std::string label;
