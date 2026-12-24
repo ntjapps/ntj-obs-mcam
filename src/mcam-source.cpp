@@ -242,7 +242,7 @@ obs_properties_t *mcam_properties(void *data)
 	obs_properties_t *props = obs_properties_create();
 
 	obs_property_t *host = obs_properties_add_text(props, kHost, text("Host", "Phone address"), OBS_TEXT_DEFAULT);
-	obs_property_set_long_description(host, text("Host.Hint", "IP address or name of the phone, with :port if it is not 8080. A name is turned into an IPv4 address."));
+	obs_property_set_long_description(host, text("Host.Hint", "The app on the phone shows it at the top left, for example 192.168.1.24:8080. An IP address or a name, with :port if it is not 8080. A name is turned into an IPv4 address."));
 	obs_properties_add_int(props, kSrtPort, text("SrtPort", "SRT port on this PC"), 1, 65535, 1);
 
 	// The label of an info text is its description, so the status goes there.
@@ -298,8 +298,8 @@ void mcam_tick(void *data, float)
 		s->hint_height = d.height;
 		s->doctor_configured = !snap.settings.address.empty();
 		s->doctor_reachable = snap.obs.last_ok && now - snap.obs.last_ok_ms < mcam::kGoneAfterMs;
-		if (snap.obs.last_ok)
-			s->doctor_status = *snap.obs.last_ok;
+		// empty after another address was typed: the old phone's figures are not those of the new one
+		s->doctor_status = snap.obs.last_ok ? *snap.obs.last_ok : mcam::PhoneStatus();
 	}
 	if (status != s->logged_status) {
 		s->logged_status = status;

@@ -277,7 +277,7 @@ struct Cam {
 	std::condition_variable cv;
 	bool wake = false;
 	Settings settings;
-	uint32_t gen = 1;
+	uint32_t gen = 1; // 1: the source has not read its settings yet
 
 	std::atomic<bool> stop{false};
 	std::atomic<bool> finished{false};
@@ -1153,10 +1153,17 @@ void read_settings(Cam &c, obs_data_t *s)
 		c.known_w = w;
 		c.known_h = h;
 	}
+	bool now_without = false;
 	{
 		std::lock_guard<std::mutex> lk(c.mx);
+		now_without = n.name.empty() && (c.gen == 1 || !c.settings.name.empty());
 		c.settings = n;
 		c.gen++;
+	}
+	if (now_without) { // once, not at every change of another setting
+		const char *source_name = obs_source_get_name(c.owner);
+		blog(LOG_INFO, LOG_PREFIX "NDI camera #%d ('%s'): no NDI sender is chosen. Choose one in the source's properties, under \"Camera\"", c.number,
+		     source_name ? source_name : "");
 	}
 	c.poke();
 }
@@ -1328,10 +1335,10 @@ std::string state_text(const Cam &c, std::string *html_extra)
 		return "Looking for the NDI Runtime..."; // nothing has loaded it yet; the window is told when that is done
 	switch (st) {
 	case State::NoRuntime: {
-		std::string t = ri.text.empty() ? std::string("The NDI runtime is not installed.") : ri.text;
+		std::string t = ri.text.empty() ? std::string("The NDI runtime is not installed. Download: ") + kRuntimeUrl : ri.text;
 		if (html_extra)
 			*html_extra = std::string("<a href=\"") + kRuntimeUrl + "\">" + kRuntimeUrl + "</a>";
-		return t + " " + kRuntimeUrl;
+		return t; // it has the address where a download helps
 	}
 	case State::NoName:
 		return "Choose a camera.";

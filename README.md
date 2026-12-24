@@ -125,7 +125,7 @@ Without the installer, for example for a portable OBS: unpack `ntj-obs-mcam-wind
 ## Use
 
 1. In OBS add a source: "NTJ MCam Phone".
-2. Type the phone address: an IP address, or a name, with `:port` if the port is not 8080.
+2. Type the phone address: an IP address, or a name, with `:port` if the port is not 8080. The app on the phone shows it at the top left, for example `Cam 1 (192.168.1.24:8080)`; type only the part in brackets. While it is missing, the status line and OBS's log say "Enter the phone address".
 3. Leave the SRT port at 9999, or change it if another program uses it. It is sent to the phone with every request.
 4. The status line in the properties shows what happens: "Phone not reachable", "Phone is not live", "WebRTC, 1280 x 720", "SRT, 1280 x 720, 120 ms", "NDI, 1280 x 720", "NDI is not available", "SRT is sent to another PC" and so on. The name of the phone stands in front of it, for example "Cam 1: NDI, 1280 x 720". The line is read when the properties open. Press "Refresh status" to read it again.
 5. With several phones, give each a name in the app (sending settings, "Name of this camera") and press "Name this source after the phone". Then OBS's source list shows "Cam 1", "Cam 2" and so on.
@@ -142,7 +142,7 @@ Settings: "Keep ready while hidden" is on by default. It keeps the connection op
 
 The camera's own sound comes with the picture, and OBS's mixer controls it (volume, mute).
 
-If the camera's connection breaks for a moment, the last picture stays for up to 4 seconds. After that the source shows nothing until the camera is back. While no camera is picked, or the runtime is missing, the text under the settings says so.
+If the camera's connection breaks for a moment, the last picture stays for up to 4 seconds. After that the source shows nothing until the camera is back. While no camera is picked, or the runtime is missing, the text under the settings says so. OBS's log also names each source that has no camera picked ("no NDI sender is chosen").
 
 The phone source above uses this same source for NDI. You do not need to add it yourself for a phone.
 

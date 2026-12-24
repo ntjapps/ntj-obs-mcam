@@ -1292,10 +1292,17 @@ static void test_lost_and_back()
 		FakeNdiRecvInfo ri = recv_info(name2);
 		CHECK(std::string(ri.source_name) == name2);
 		// control characters in a name are removed; a name that is empty after that connects to nothing
+		const size_t lm = log_mark();
+		CHECK(log_count(0, (std::string("('") + obs_source_get_name(src) + "'): no NDI sender").c_str()) == 0, "it had a camera until now");
 		update_settings(src, [](obs_data_t *d) { obs_data_set_string(d, kCameraName, "\x01\x02"); });
 		CHECK(wait_until([&] { return std::string(recv_info(name2).source_name).empty(); }, 2000));
 		CHECK(wait_until([&] { return camera_stats(src).text.find("Choose a camera") != std::string::npos; }, 1000), "'%s'",
 		      camera_stats(src).text.c_str()); // set a moment after the disconnect
+		update_settings(src, [](obs_data_t *d) { obs_data_set_double(d, "ntj_gain_db", 3.0); });
+		update_settings(src, [](obs_data_t *d) { obs_data_set_double(d, "ntj_gain_db", 0.0); });
+		sleep_ms(300);
+		CHECK(log_count(lm, "no NDI sender is chosen", LOG_INFO) == 1, "said once, not at every change");
+		CHECK(log_count(lm, (std::string("('") + obs_source_get_name(src) + "')").c_str(), LOG_INFO) == 1, "with the name of the source");
 		update_settings(src, [&](obs_data_t *d) { obs_data_set_string(d, kCameraName, "FAKEHOST (Ca\x07m)"); });
 		CHECK(wait_until([&] { return have_receiver("FAKEHOST (Cam)"); }, 2000), "the cleaned name is used");
 	}
@@ -2145,12 +2152,20 @@ static void test_runtime_window(const std::string &fake_dir)
 	for (int round = 0; round < 2; round++) {
 		const bool installed = round == 0;
 		setenv("NDI_RUNTIME_DIR_V6", installed ? fake_dir.c_str() : "/nonexistent-ndi-runtime", 1);
+		const size_t lm = log_mark();
 		obs_source_t *src = obs_source_create(kId, "Unnamed", nullptr, nullptr); // a new camera: no name yet
+		CHECK(log_count(lm, "('Unnamed'): no NDI sender is chosen", LOG_INFO) == 1, "the log names a source without a camera");
 		std::atomic<int> *n = redraws(src);
 		CHECK(prop_text(src, "ntj_info").find("Looking for the NDI Runtime") != std::string::npos, "first text '%s'",
 		      prop_text(src, "ntj_info").c_str());
 		CHECK(wait_until([&] { return n->load() >= 1; }, 3000), "round %d: the window was not told", round);
 		const std::string info = prop_text(src, "ntj_info");
+		if (!installed) {
+			const std::string link = std::string(">") + kRuntimeUrl + "</a>";
+			CHECK(info.find(link) != std::string::npos && info.find(link) == info.rfind(link), "the address is there once, as a link: '%s'",
+			      info.c_str());
+			CHECK(info.find(kRuntimeUrl) + std::string(kRuntimeUrl).size() + 2 == info.rfind(kRuntimeUrl), "'%s'", info.c_str());
+		}
 		if (installed)
 			CHECK(info.find("Choose a camera") != std::string::npos, "installed: '%s'", info.c_str());
 		else

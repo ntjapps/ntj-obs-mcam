@@ -412,7 +412,7 @@ Decision decide(const Settings &settings, const Observation &obs, int64_t now, c
 	Decision d;
 
 	if (settings.address.find_first_not_of(" \t") == std::string::npos) {
-		d.status = "Enter the phone address";
+		d.status = "Enter the phone address (the app shows it at the top left)";
 		return d;
 	}
 	auto addr = parse_address(settings.address);

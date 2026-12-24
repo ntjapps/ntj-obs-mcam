@@ -295,7 +295,7 @@ static void test_decide()
 
 	{ // address and port problems
 		Decision d = decide(cfg(""), Observation(), t0, all);
-		CHECK_STR(d.status, "Enter the phone address");
+		CHECK_STR(d.status, "Enter the phone address (the app shows it at the top left)");
 		CHECK(!d.child);
 		d = decide(cfg("bad host"), Observation(), t0, all);
 		CHECK_STR(d.status, "Phone address is not valid");
