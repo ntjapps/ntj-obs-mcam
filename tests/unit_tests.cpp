@@ -900,8 +900,19 @@ static void test_poller()
 		Snapshot s = p.snapshot();
 		CHECK(s.obs.last_failure == Failure::Unresolved && !s.obs.last_ok && s.obs.resolved_ip.empty());
 		resolvable = true;
-		p.set_settings(cfg("pixel.local:8080")); // changed text: asks again
-		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+		// A changed address is asked at once, not at the next second of the poll rhythm. The poll that just ended began
+		// a few milliseconds ago, so a poller that waits for its next second answers only after about 1000 ms. A slow
+		// machine can delay one try, so a few tries are made and one prompt answer is enough: a poller that waits
+		// answers late in every try.
+		bool prompt = false;
+		for (int attempt = 0; attempt < 5 && !prompt; attempt++) {
+			const auto t = clock::now();
+			const std::string typed = "pixel.local:808" + std::to_string(attempt);
+			p.set_settings(cfg(typed.c_str()));
+			CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+			prompt = clock::now() - t < std::chrono::milliseconds(700);
+		}
+		CHECK(prompt); // a changed address was not asked again at once
 		s = p.snapshot();
 		CHECK(s.obs.last_ok.has_value() && s.obs.resolved_ip == "10.1.2.3");
 		{

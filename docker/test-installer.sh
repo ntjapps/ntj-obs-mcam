@@ -45,7 +45,11 @@ echo "== stops while OBS uses the plugin"
 cp "$WINEPREFIX/drive_c/windows/system32/ping.exe" "$plugin/ntj-obs-mcam.dll"
 wine 'C:\ProgramData\obs-studio\plugins\ntj-obs-mcam\ntj-obs-mcam.dll' -n 20 127.0.0.1 >/dev/null 2>&1 &
 holder=$!
-sleep 2
+# until the program runs from that file: on a slow PC Wine needs more than a moment, and then nothing would be in use yet
+for _ in $(seq 1 100); do
+  grep -qsF "/ntj-obs-mcam.dll" /proc/[0-9]*/maps && break
+  sleep 0.1
+done
 code=0; run "$setup" /S || code=$?
 [ "$code" -eq 2 ] || fail "exit code $code instead of 2"
 cmp "$plugin/ntj-obs-mcam.dll" "$WINEPREFIX/drive_c/windows/system32/ping.exe" || fail "the file in use was changed"

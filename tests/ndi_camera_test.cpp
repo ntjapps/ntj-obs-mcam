@@ -1100,9 +1100,9 @@ static void test_hide_show_tally()
 	CHECK(pictures(vm, src) == 0);
 
 	// A thread that waits for something before it connects is late every time; a machine that is busy for a moment is
-	// late once. So a slow try is repeated (at most 3), and one quick try is asked for.
-	double conn_ms = 0;
-	for (int attempt = 0; attempt < 3; attempt++) {
+	// late in a try or two. So the connect is timed 5 times and the middle value has to be quick.
+	std::vector<double> conn;
+	for (int attempt = 0; attempt < 5; attempt++) {
 		if (attempt) {
 			obs_set_output_source(0, nullptr);
 			CHECK(wait_until([&] { return std::string(recv_info(name).source_name).empty(); }, 3000), "no disconnect");
@@ -1111,12 +1111,11 @@ static void test_hide_show_tally()
 		const int64_t t_show = mono_ns();
 		show_on_air(src);
 		CHECK(wait_until([&] { return recv_info(name).source_name[0] != 0; }, 1000));
-		conn_ms = (double)(mono_ns() - t_show) / 1e6;
-		std::printf("    connect after show: %.1f ms\n", conn_ms);
-		if (conn_ms < 100)
-			break;
+		conn.push_back((double)(mono_ns() - t_show) / 1e6);
+		std::printf("    connect after show: %.1f ms\n", conn.back());
 	}
-	CHECK(conn_ms < 100, "connect took %.1f ms", conn_ms);
+	std::sort(conn.begin(), conn.end());
+	CHECK(conn[conn.size() / 2] < 100, "connect took %.1f ms in the middle of 5 tries", conn[conn.size() / 2]);
 	CHECK(F.receiver_find(name.c_str()) == id);
 	CHECK(wait_until([&] { return pictures(vm, src) > 3; }, 2000));
 	CHECK(recv_info(name).tally_program == 1);
@@ -1493,21 +1492,38 @@ static void test_destroy_and_stop()
 	show_on_air(src);
 	CHECK(wait_until([&] { return have_receiver(name); }, 3000));
 	F.set_destroy_delay_ms(1500);
-	// Two limits. The slowest of all calls: a call that waits for the library (1500 ms per close) is far above 400 ms,
-	// while a machine that lets this thread wait stays below: the container of build.sh may use 2 processors, and when
-	// they are used up the system stops every thread in it until the next period of 100 ms. That pause alone is over a
-	// limit of 40 ms for a single call. The quickest of 5 rounds has to stay below 40 ms: a call that waits a little
-	// every time (a lock that is held during a capture of up to 100 ms, say) is found by this one.
-	std::map<std::string, std::pair<double, double>> took; // quickest, slowest
+	// OBS runs update, show and hide later on its video thread, so each call is followed by a task that the video thread
+	// runs after them: the time up to its end is the time the plugin's code kept OBS busy. The idle task costs up to one
+	// frame by itself, so its median is measured first and the limit of 40 ms comes on top of it.
+	// Two limits, both on the middle of 7 rounds, so that one pause of a busy machine changes nothing. A call that waits a
+	// little every time (a lock that is held during a capture of up to 100 ms, say) is slow in most rounds, and the rounds
+	// are further apart than one capture. A call that waits for the library (1500 ms per close) is far above 400 ms; one
+	// such round is allowed to be missed by the middle value, so the second slowest round must stay below 400 ms, too.
+	auto video_thread_idle = [] {
+		obs_queue_task(OBS_TASK_GRAPHICS, [](void *) {}, nullptr, true);
+	};
+	auto middle = [](std::vector<double> v) {
+		std::sort(v.begin(), v.end());
+		return v[v.size() / 2];
+	};
+	const int rounds = 7;
+	std::vector<double> idle;
+	for (int round = 0; round < rounds; round++) {
+		const int64_t t = mono_ns();
+		video_thread_idle();
+		idle.push_back((double)(mono_ns() - t) / 1e6);
+		sleep_ms(10);
+	}
+	const double idle_ms = middle(idle);
+	std::map<std::string, std::vector<double>> took;
 	auto timed = [&](const char *what, const std::function<void()> &f) {
 		const int64_t t = mono_ns();
 		f();
-		const double ms = (double)(mono_ns() - t) / 1e6;
-		auto it = took.emplace(what, std::make_pair(ms, ms)).first;
-		it->second.first = std::min(it->second.first, ms);
-		it->second.second = std::max(it->second.second, ms);
+		video_thread_idle();
+		took[what].push_back((double)(mono_ns() - t) / 1e6);
 	};
-	for (int round = 0; round < 5; round++) {
+	for (int round = 0; round < rounds; round++) {
+		sleep_ms(150); // more than one capture, so that every round meets the plugin at another moment
 		timed("update with another format", [&] { update_settings(src, [](obs_data_t *d) { obs_data_set_int(d, "ntj_format", 2); }); });
 		timed("show", [&] { obs_source_inc_showing(src); });
 		timed("hide", [&] { obs_source_dec_showing(src); });
@@ -1517,9 +1533,14 @@ static void test_destroy_and_stop()
 		timed("stats", [&] { camera_stats(src); });
 		timed("update with a new name", [&] { update_settings(src, [](obs_data_t *d) { obs_data_set_string(d, kCameraName, "FAKEHOST (Slow2)"); }); });
 	}
-	for (auto &x : took)
-		CHECK(x.second.first < 40 && x.second.second < 400, "%s took %.1f ms at best and %.1f ms at worst while the library was slow",
-		      x.first.c_str(), x.second.first, x.second.second);
+	for (auto &x : took) {
+		std::vector<double> v = x.second;
+		std::sort(v.begin(), v.end());
+		const double mid = v[v.size() / 2], second_slowest = v[v.size() - 2];
+		CHECK(mid < idle_ms + 40 && second_slowest < 400,
+		      "%s took %.1f ms in the middle round (idle video thread: %.1f ms) and %.1f ms in the second slowest while the library was slow",
+		      x.first.c_str(), mid, idle_ms, second_slowest);
+	}
 	// the thread is inside the slow destroy of the old receiver now (or soon)
 	sleep_ms(100);
 	const int64_t t = mono_ns();
