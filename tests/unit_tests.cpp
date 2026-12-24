@@ -27,6 +27,7 @@ static RawStatus good_raw(const char *protocol = "webrtc")
 	RawStatus r;
 	r.app = RawValue::string("ntj-mcam");
 	r.api = RawValue::integer(1);
+	r.name = RawValue::string("Cam 1");
 	r.live = RawValue::boolean(true);
 	r.protocol = RawValue::string(protocol);
 	r.width = RawValue::integer(1280);
@@ -248,11 +249,29 @@ static void test_validation()
 		r = good_raw("ndi");
 		r.ndi = RawValue();
 		CHECK(validate_status(r).failure == Failure::Invalid);
-		// not live: the name is not needed
+		// not live: the source name is not needed
 		r = good_raw("ndi");
 		r.live = RawValue::boolean(false);
 		r.ndi_source = RawValue::null();
 		CHECK(validate_status(r).failure == Failure::None);
+	}
+}
+
+static void test_phone_name()
+{
+	RawStatus r = good_raw();
+	CHECK_STR(validate_status(r).status.name, "Cam 1");
+	r.name = RawValue::string("Kamera Jos\xc3\xa9");
+	CHECK_STR(validate_status(r).status.name, "Kamera Jos\xc3\xa9");
+	// OBS would show this as a picture or a link
+	r.name = RawValue::string("<b>Cam</b>");
+	CHECK_STR(validate_status(r).status.name, "(b)Cam(/b)");
+	// one that cannot be shown is left out, the phone still works
+	for (const RawValue &bad : {RawValue(), RawValue::null(), RawValue::integer(1), RawValue::string(""),
+				    RawValue::string("a\nb"), RawValue::string(std::string(201, 'x'))}) {
+		r.name = bad;
+		CHECK(validate_status(r).failure == Failure::None);
+		CHECK_STR(validate_status(r).status.name, "");
 	}
 }
 
@@ -262,6 +281,13 @@ static void test_decide()
 {
 	Availability all;
 	const int64_t t0 = 100000;
+
+	{ // the phone's name, live or not, but not of a phone that is gone
+		PhoneStatus named = status_of(Protocol::Ndi, false);
+		named.name = "Cam 1";
+		CHECK_STR(decide(cfg(), seen(named, t0), t0, all).phone_name, "Cam 1");
+		CHECK_STR(decide(cfg(), seen(named, t0), t0 + 6000, all).phone_name, "");
+	}
 
 	{ // address and port problems
 		Decision d = decide(cfg(""), Observation(), t0, all);
@@ -944,6 +970,7 @@ int main()
 {
 	test_address();
 	test_validation();
+	test_phone_name();
 	test_decide();
 	test_child_equality();
 	test_child_ready();

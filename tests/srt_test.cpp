@@ -2,12 +2,14 @@
 //
 // The fake phone (tests/fake_phone.py) says what is sent. ffmpeg plays the phone's SRT sender: it calls the PC, tries
 // again every second while nobody listens, and starts again when the size changes. The picture is plain white, so the
-// output of OBS tells whether it arrived. Only the Browser Source is a stand-in; it stays black.
+// output of OBS tells whether it arrived. The sound is a sine as AAC mono 48 kHz, like the phone sends it; its level in
+// OBS's mix tells whether it came through the plugin source. Only the Browser Source is a stand-in; it stays black.
 //
 // usage: srt_test <plugin.so> <plugin data dir> <fake phone port> <obs-ffmpeg.so> <obs-ffmpeg data dir>
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -74,7 +76,8 @@ static void start_sender(int width, int height)
 	stop_sender();
 	std::string size = std::to_string(width) + "x" + std::to_string(height);
 	std::string script = "while :; do ffmpeg -nostdin -loglevel quiet -re -f lavfi -i color=white:s=" + size +
-			     ":r=30 -c:v libx264 -preset ultrafast -tune zerolatency -bf 0 -g 30 -b:v 5M -pix_fmt yuv420p"
+			     ":r=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -af volume=4 -c:v libx264"
+			     " -preset ultrafast -tune zerolatency -bf 0 -g 30 -b:v 5M -pix_fmt yuv420p -c:a aac -ac 1 -ar 48000"
 			     " -f mpegts 'srt://127.0.0.1:9999?mode=caller&latency=120000&streamid=mcam'; sleep 1; done";
 	g_sender = fork();
 	if (g_sender == 0) {
@@ -97,6 +100,26 @@ static void raw_video(void *, struct video_data *frame)
 
 static bool white() { return g_luma > 200; }
 static bool black() { return g_luma < 30; }
+
+// The peak of channel 0 of mix 0 since the last call. The sine has a peak of 0.5.
+static std::atomic<float> g_peak{0};
+
+static void raw_audio(void *, size_t, struct audio_data *d)
+{
+	if (!d->data[0])
+		return;
+	const float *p = (const float *)d->data[0];
+	float peak = g_peak;
+	for (uint32_t i = 0; i < d->frames; i++)
+		peak = std::fmax(peak, std::fabs(p[i]));
+	g_peak = peak;
+}
+
+static bool sound()
+{
+	float peak = g_peak.exchange(0);
+	return peak > 0.35f && peak < 0.65f;
+}
 
 static std::atomic<int> g_browsers{0};
 
@@ -164,6 +187,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	obs_add_raw_video_callback(nullptr, raw_video, nullptr);
+	obs_add_raw_audio_callback(0, nullptr, raw_audio, nullptr);
 	register_browser();
 	check(load(argv[4], argv[5]), "OBS's own Media Source is loaded");
 	check(load(argv[1], argv[2]), "the plugin is loaded");
@@ -183,12 +207,15 @@ int main(int argc, char **argv)
 
 	expect("SRT: the picture arrives", 10000, white);
 	check(has_size(1280, 720), "it is 1280 x 720");
+	expect("SRT: the sound of the phone is in OBS's mix, at the right level", 5000, sound);
 	std::this_thread::sleep_for(std::chrono::seconds(5));
 	check(white(), "it is still there after 5 seconds");
 
 	phone("{\"width\":854,\"height\":480}");
 	start_sender(854, 480);
 	expect("size changed on the phone: 854 x 480 arrives", 15000, [&] { return white() && has_size(854, 480); });
+	g_peak = 0; // sound of the old stream does not count
+	expect("and its sound too", 5000, sound);
 
 	stop_sender();
 	phone("{\"protocol\":\"webrtc\"}");
@@ -204,6 +231,8 @@ int main(int argc, char **argv)
 	start_sender(1280, 720);
 	expect("the phone lost its Wi-Fi for 3 seconds: goes black", 6000, black);
 	expect("and the picture comes back", 15000, white);
+	g_peak = 0;
+	expect("and the sound", 5000, sound);
 
 	phone("{\"live\":false}");
 	stop_sender();
@@ -212,6 +241,7 @@ int main(int argc, char **argv)
 	obs_set_output_source(0, nullptr);
 	obs_source_release(src);
 	obs_remove_raw_video_callback(raw_video, nullptr);
+	obs_remove_raw_audio_callback(0, raw_audio, nullptr);
 	obs_shutdown();
 	std::printf("%s\n", g_fail ? "srt test FAILED" : "srt test ok");
 	std::fflush(stdout);

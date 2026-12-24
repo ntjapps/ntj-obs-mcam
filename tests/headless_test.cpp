@@ -257,6 +257,16 @@ static std::string status_of(obs_source_t *s)
 	return r;
 }
 
+// Presses a button in the properties and returns the status shown afterwards.
+static std::string click(obs_source_t *s, const char *button)
+{
+	obs_properties_t *p = obs_source_properties(s);
+	obs_property_button_clicked(obs_properties_get(p, button), s);
+	std::string r = obs_property_description(obs_properties_get(p, "status"));
+	obs_properties_destroy(p);
+	return r;
+}
+
 static void log_handler(int level, const char *fmt, va_list args, void *)
 {
 	char buf[2048];
@@ -365,7 +375,20 @@ int main(int argc, char **argv)
 		CHECK(setting_bool(e.json, "reroute_audio"));
 	}
 	CHECK(alive("ffmpeg_source") == 0 && alive("ndi_source") == 0);
-	CHECK(wait_until([&] { return status_of(src) == "WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+
+	step("the source takes the name of the phone, unless OBS already has it");
+	CHECK(click(src, "use_name") == "Fake Phone: WebRTC, 1280 x 720");
+	CHECK(std::string(obs_source_get_name(src)) == "Fake Phone", "name '%s'", obs_source_get_name(src));
+	CHECK(click(src, "use_name") == "Fake Phone: WebRTC, 1280 x 720");
+	{
+		obs_source_t *second = obs_source_create("ntj_mcam_source", "Second", nullptr, nullptr);
+		obs_source_set_name(src, "First");
+		obs_source_set_name(second, "Fake Phone");
+		CHECK(click(src, "use_name").find("already has") != std::string::npos);
+		CHECK(std::string(obs_source_get_name(src)) == "First", "name '%s'", obs_source_get_name(src));
+		obs_source_release(second);
+	}
 
 	step("audio of the child comes out of the plugin source");
 	CHECK(wait_until([] { return g_peak > 0.2f; }, 4000), "peak %f", (double)g_peak.load());
@@ -417,7 +440,7 @@ int main(int argc, char **argv)
 	CHECK(wait_until([] { return alive("browser_source") == 0; }, 3000));
 	CHECK(find_event(m, "browser_source", false, gone));
 	CHECK(gone.t - created.t >= 1400 && gone.t - created.t <= 2400, "overlap %lld ms", (long long)(gone.t - created.t));
-	CHECK(wait_until([&] { return status_of(src) == "SRT, 1280 x 720, 200 ms"; }, 2000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: SRT, 1280 x 720, 200 ms"; }, 2000), "status '%s'", status_of(src).c_str());
 	g_peak = 0;
 	CHECK(wait_until([] { return g_peak > 0.2f; }, 3000), "no audio after the switch");
 
@@ -458,7 +481,7 @@ int main(int argc, char **argv)
 
 	step("NDI without DistroAV: nothing is shown and the status says why");
 	phone("{\"protocol\":\"ndi\",\"ndi\":{\"source\":\"FAKE-PHONE (NTJ MCam)\"}}");
-	CHECK(wait_until([&] { return status_of(src) == "DistroAV is not installed"; }, 3000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: DistroAV is not installed"; }, 3000), "status '%s'", status_of(src).c_str());
 	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
 
 	step("NDI with DistroAV");
@@ -471,18 +494,18 @@ int main(int argc, char **argv)
 		CHECK(setting(e.json, "ndi_source_name") == "FAKE-PHONE (NTJ MCam)");
 		CHECK(setting_int(e.json, "latency") == 2 && setting_int(e.json, "ndi_behavior") == 0);
 	}
-	CHECK(wait_until([&] { return status_of(src) == "NDI, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
 
 	step("SRT sent to another PC: nothing is shown");
 	phone("{\"protocol\":\"srt\",\"srt\":{\"toYou\":false}}");
-	CHECK(wait_until([&] { return status_of(src) == "SRT is sent to another PC"; }, 3000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: SRT is sent to another PC"; }, 3000), "status '%s'", status_of(src).c_str());
 	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
 	phone("{\"srt\":{\"toYou\":true}}");
 	CHECK(wait_until([] { return alive("ffmpeg_source") == 1; }, 3000));
 
 	step("not live: nothing is shown, then live again");
 	phone("{\"live\":false,\"protocol\":\"webrtc\"}");
-	CHECK(wait_until([&] { return status_of(src) == "Phone is not live"; }, 3000), "status '%s'", status_of(src).c_str());
+	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: Phone is not live"; }, 3000), "status '%s'", status_of(src).c_str());
 	CHECK(wait_until([] { return alive_all() == 0; }, 1000));
 	phone("{\"live\":true}");
 	CHECK(wait_until([] { return alive("browser_source") == 1; }, 3500));
@@ -569,7 +592,7 @@ int main(int argc, char **argv)
 			CHECK(find_event(m2, "browser_source", true, e));
 			CHECK(setting(e.json, "url") == "http://" + phone_addr + "/", "url %s", setting(e.json, "url").c_str());
 		}
-		CHECK(status_of(src) == "WebRTC, 1280 x 720", "status '%s'", status_of(src).c_str());
+		CHECK(status_of(src) == "Fake Phone: WebRTC, 1280 x 720", "status '%s'", status_of(src).c_str());
 		obs_data_t *log1 = phone_log();
 		obs_data_array_t *r1 = obs_data_get_array(log1, "refused");
 		CHECK(obs_data_array_count(r1) == refused_before, "the phone refused a request with a name in Host");

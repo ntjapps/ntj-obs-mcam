@@ -57,7 +57,7 @@ What `build.sh linux` does, in an Ubuntu 26.04 container (OBS 32.1.0 packages):
 1. Builds with `-Wall -Wextra -Werror`.
 2. Runs the unit tests (address checks, answer validation, decisions, switching, HTTP parser, HTTP client against a local test server, poller thread).
 3. Runs `tests/headless_test.cpp`: the built `.so` is loaded into a real libobs under Xvfb (video and audio threads running) and driven against `tests/fake_phone.py`. Instead of the Browser, Media and NDI sources of OBS, the test registers stand-ins with the same ids. They record the settings they are created with and report a picture after a delay.
-4. Runs `tests/srt_test.cpp`: the plugin with OBS's real Media Source and a real SRT stream from ffmpeg. The picture must arrive, follow a new size, a switch to WebRTC and back, and come back after 3 seconds without the phone.
+4. Runs `tests/srt_test.cpp`: the plugin with OBS's real Media Source and a real SRT stream from ffmpeg. The picture and the sound (a sine as AAC mono 48 kHz, checked in OBS's mix) must arrive, follow a new size, a switch to WebRTC and back, and come back after 3 seconds without the phone.
 
 What `build.sh windows` does, in a mingw-w64 container:
 
@@ -83,7 +83,7 @@ The Windows DLL has not been run in OBS on Windows. It is only compiled and chec
 
 ## Install on Windows
 
-You need OBS Studio 33.0 or later (64 bit): the plugin is built against OBS 33.0.3, and OBS refuses plugins built for a newer version than its own. For NDI you also need DistroAV and the NDI runtime.
+You need OBS Studio 33.0 or later (64 bit): the plugin is built against OBS 33.0.3, and OBS refuses plugins built for a newer version than its own. For NDI, which the phone uses unless you choose another protocol, you also need [DistroAV](https://github.com/DistroAV/DistroAV) and the NDI runtime.
 
 1. Close OBS.
 2. Run `ntj-obs-mcam-<version>-windows-x64-installer.exe`. Windows warns about an unknown publisher, because the installer is not signed: choose "More info", then "Run anyway".
@@ -99,13 +99,14 @@ Without the installer, for example for a portable OBS: unpack `ntj-obs-mcam-wind
 1. In OBS add a source: "NTJ MCam Phone".
 2. Type the phone address: an IP address, or a name, with `:port` if the port is not 8080.
 3. Leave the SRT port at 9999, or change it if another program uses it. It is sent to the phone with every request.
-4. The status line in the properties shows what happens: "Phone not reachable", "Phone is not live", "WebRTC, 1280 x 720", "SRT, 1280 x 720, 120 ms", "NDI, 1280 x 720", "DistroAV is not installed", "SRT is sent to another PC" and so on. The line is read when the properties open. Press "Refresh status" to read it again.
-5. On the phone, press "Go live" and pick the protocol. Changing it while live switches the picture by itself.
+4. The status line in the properties shows what happens: "Phone not reachable", "Phone is not live", "WebRTC, 1280 x 720", "SRT, 1280 x 720, 120 ms", "NDI, 1280 x 720", "DistroAV is not installed", "SRT is sent to another PC" and so on. The name of the phone stands in front of it, for example "Cam 1: NDI, 1280 x 720". The line is read when the properties open. Press "Refresh status" to read it again.
+5. With several phones, give each a name in the app (sending settings, "Name of this camera") and press "Name this source after the phone". Then OBS's source list shows "Cam 1", "Cam 2" and so on.
+6. On the phone, press "Go live" and pick the protocol. Changing it while live switches the picture by itself.
 
 ## Limits
 
-- Untested on Windows, with a real phone, and with the real Browser Source. On Linux it was tested with the real Media Source (OBS 32.1.0, part of `build.sh`) and, by hand on 2026-12-24, with DistroAV 6.1.1 and NDI 6.4: full NDI and NDI HX3 from the app's own sending code, 480p to 1080p, each with its picture in under a second.
-- libobs does not allow a composite source to have the audio flag. The audio of the child reaches the mix, but this source has no fader or mute button of its own in the audio mixer. Use the volume of the scene item or the child, or hide the source.
+- Untested on Windows, with a real phone, and with the real Browser Source. On Linux it was tested with the real Media Source (OBS 32.1.0, part of `build.sh`) and, by hand on 2026-12-24, with DistroAV 6.1.1 and NDI 6.4: full NDI and NDI HX3 from the app's own sending code, 480p to 1080p, each with its picture in under a second. OBS's preview and program state reached the phone's code too (tally, NDI only).
+- libobs does not allow a composite source to have the audio flag. The audio of the child reaches the mix, but this source has no fader or mute button of its own in the audio mixer. Use the volume of the scene item or the child, or hide the source. The sound of the phone's microphone comes with the video in every protocol and is turned on in the app (it is off at first, and the stream is silent until then).
 - A Browser Source gives no sign that the video plays. WebRTC counts as having a picture 1.5 seconds after the child is created.
 - The SRT settings (`fflags=nobuffer`, 0.5 s probing) were tried on one PC only: the first picture came after about 1 second in FFmpeg and 2 seconds in OBS, and the delay did not grow in 12 seconds. They have not been tried with a phone on Wi-Fi. Raise the latency on the phone if the picture breaks up.
 - Two plugin sources with the same SRT port cannot both receive. The phone sends SRT to one receiver only.

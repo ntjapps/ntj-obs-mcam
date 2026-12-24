@@ -18,6 +18,7 @@ constexpr const char *kHost = "host";
 constexpr const char *kSrtPort = "srt_port";
 constexpr const char *kStatus = "status";
 constexpr const char *kRefresh = "refresh";
+constexpr const char *kUseName = "use_name";
 constexpr int64_t kStepIntervalMs = 100;
 constexpr int kFallbackWidth = 1280;
 constexpr int kFallbackHeight = 720;
@@ -31,6 +32,7 @@ struct McamSource {
 	obs_source_t *current = nullptr;
 	obs_source_t *pending = nullptr;
 	std::string status = "Phone not reachable";
+	std::string phone_name;
 	int hint_width = 0;
 	int hint_height = 0;
 
@@ -154,6 +156,35 @@ bool mcam_refresh_clicked(obs_properties_t *props, obs_property_t *, void *data)
 	return true;
 }
 
+// Gives this source the name of the phone in OBS's lists. OBS has every name only once, so one that is
+// already used stays with its owner.
+bool mcam_use_name_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+	auto *s = static_cast<McamSource *>(data);
+	obs_property_t *p = obs_properties_get(props, kStatus);
+	if (!s || !p)
+		return false;
+	std::string name;
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		name = s->phone_name;
+	}
+	if (name.empty()) {
+		obs_property_set_description(p, current_status(s).c_str());
+		return true;
+	}
+	if (obs_source_t *owner = obs_get_source_by_name(name.c_str())) {
+		if (owner != s->self) {
+			std::string taken = "OBS already has something called " + name + ". Give the phone another name in the app.";
+			obs_property_set_description(p, taken.c_str());
+		}
+		obs_source_release(owner);
+		return true;
+	}
+	obs_source_set_name(s->self, name.c_str());
+	return true;
+}
+
 obs_properties_t *mcam_properties(void *data)
 {
 	auto *s = static_cast<McamSource *>(data);
@@ -167,6 +198,7 @@ obs_properties_t *mcam_properties(void *data)
 	std::string status = s ? current_status(s) : std::string();
 	obs_properties_add_text(props, kStatus, status.c_str(), OBS_TEXT_INFO);
 	obs_properties_add_button2(props, kRefresh, text("Refresh", "Refresh status"), mcam_refresh_clicked, s);
+	obs_properties_add_button2(props, kUseName, text("UseName", "Name this source after the phone"), mcam_use_name_clicked, s);
 	return props;
 }
 
@@ -180,15 +212,17 @@ void mcam_tick(void *data, float)
 
 	mcam::Snapshot snap = s->poller->snapshot();
 	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
+	std::string status = d.phone_name.empty() ? d.status : d.phone_name + ": " + d.status;
 	{
 		std::lock_guard<std::mutex> lk(s->lock);
-		s->status = d.status;
+		s->status = status;
+		s->phone_name = d.phone_name;
 		s->hint_width = d.width;
 		s->hint_height = d.height;
 	}
-	if (d.status != s->logged_status) {
-		s->logged_status = d.status;
-		blog(LOG_INFO, "[ntj-obs-mcam] '%s': %s%s%s", obs_source_get_name(s->self), d.status.c_str(),
+	if (status != s->logged_status) {
+		s->logged_status = status;
+		blog(LOG_INFO, "[ntj-obs-mcam] '%s': %s%s%s", obs_source_get_name(s->self), status.c_str(),
 		     snap.last_error.empty() ? "" : " - ", snap.last_error.c_str());
 	}
 

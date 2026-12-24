@@ -31,7 +31,7 @@ VIAddVersionKey "LegalCopyright" "GPL-2.0-or-later"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "${NAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This adds the source $\"NTJ MCam Phone$\" to OBS Studio. It shows the camera of a phone with the app NTJ MCam and follows the protocol chosen on the phone.$\r$\n$\r$\nClose OBS Studio before you go on."
+!define MUI_WELCOMEPAGE_TEXT "This adds the source $\"NTJ MCam Phone$\" to OBS Studio. It shows the camera of a phone with the app NTJ MCam and follows the protocol chosen on the phone.$\r$\n$\r$\nFor NDI, OBS also needs the plugin DistroAV and the NDI runtime. WebRTC and SRT need nothing else.$\r$\n$\r$\nClose OBS Studio before you go on."
 !define MUI_FINISHPAGE_TITLE "Installed"
 !define MUI_FINISHPAGE_TEXT "Start OBS Studio, add the source $\"NTJ MCam Phone$\" and type the address shown on the phone.$\r$\n$\r$\nWhen Windows asks, allow OBS Studio on private networks. SRT needs it."
 !insertmacro MUI_PAGE_WELCOME

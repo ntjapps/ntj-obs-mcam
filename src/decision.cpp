@@ -1,5 +1,6 @@
 #include "decision.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace mcam {
@@ -92,6 +93,14 @@ ValidationResult validate_status(const RawStatus &raw)
 		return fail(Failure::WrongApi);
 
 	PhoneStatus st;
+	// The name is for display only, so a bad one is no reason to refuse the phone.
+	if (raw.name.type == RawValue::Type::String && clean_text(raw.name.s, kMaxPhoneNameLength)) {
+		st.name = raw.name.s;
+		// OBS shows the status as rich text. The name must not become a part of it.
+		std::replace(st.name.begin(), st.name.end(), '<', '(');
+		std::replace(st.name.begin(), st.name.end(), '>', ')');
+	}
+
 	if (raw.live.type != RawValue::Type::Bool)
 		return fail(Failure::Invalid);
 	st.live = raw.live.b;
@@ -431,6 +440,7 @@ Decision decide(const Settings &settings, const Observation &obs, int64_t now, c
 	}
 
 	const PhoneStatus &st = *obs.last_ok;
+	d.phone_name = st.name;
 	d.width = st.width;
 	d.height = st.height;
 	if (!st.live) {

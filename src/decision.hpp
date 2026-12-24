@@ -16,6 +16,7 @@ constexpr int kDefaultSrtPort = 9999;
 constexpr int kMaxSize = 7680;
 constexpr int kMaxLatencyMs = 10000;
 constexpr size_t kMaxNdiNameLength = 256;
+constexpr size_t kMaxPhoneNameLength = 200;
 
 // The phone counts as gone when it has not answered for this long.
 constexpr int64_t kGoneAfterMs = 5000;
@@ -50,12 +51,13 @@ struct RawValue {
 };
 
 struct RawStatus {
-	RawValue app, api, live, protocol, width, height;
+	RawValue app, api, name, live, protocol, width, height;
 	RawValue srt, srt_latency_ms, srt_to_you;
 	RawValue ndi, ndi_source;
 };
 
 struct PhoneStatus {
+	std::string name; // empty when the phone sent none that can be shown
 	bool live = false;
 	Protocol protocol = Protocol::WebRtc;
 	int width = 0;
@@ -137,6 +139,7 @@ struct Observation {
 struct Decision {
 	std::optional<ChildSpec> child;
 	std::string status;
+	std::string phone_name; // empty while the phone is not reachable
 	int width = 0; // size of the phone's video, 0 when unknown
 	int height = 0;
 };
