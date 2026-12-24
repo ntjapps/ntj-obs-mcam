@@ -67,6 +67,7 @@ jobs:
       - name: Runner resources
         run: |
           set -euo pipefail
+          nproc
           free -m
           df -h .
           docker version --format '{{.Server.Version}}'
@@ -75,6 +76,9 @@ jobs:
         run: ./build.sh linux
 
       - name: Build the Windows installer and try it in Wine
+        # Also after a failed Linux test, so that one run shows every problem. The job still fails then, and the
+        # steps below are skipped: nothing is uploaded from a run with a failed test.
+        if: ${{ !cancelled() && steps.meta.outcome == 'success' }}
         run: ./build.sh windows
 
       - name: Name the files and write the SHA-256 file
@@ -101,7 +105,7 @@ jobs:
             dist/${{ steps.meta.outputs.name }}-${{ steps.meta.outputs.version }}-windows-x64.zip
             dist/${{ steps.meta.outputs.name }}-${{ steps.meta.outputs.version }}-SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
 
   draft-release:
     # Only for a tag vX.Y.Z that equals the version in CMakeLists.txt (checked in the build job).

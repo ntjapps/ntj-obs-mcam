@@ -106,6 +106,8 @@ Section
 
   SetOutPath "$INSTDIR"
   File "${FILES}/${MODULE}.dll"
+  File "${FILES}/LICENSE"
+  File "${FILES}/THIRD_PARTY_NOTICES.md"
   SetOutPath "$INSTDIR\data\locale"
   File "${FILES}/data/locale/en-US.ini"
   SetOutPath "$INSTDIR"
@@ -133,6 +135,8 @@ FunctionEnd
 Section "Uninstall"
   !insertmacro DeletePlugin "$INSTDIR\${MODULE}.dll"
   Delete "$INSTDIR\data\locale\en-US.ini"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\uninstall.exe"
   ; Only empty folders: RMDir without /r leaves anything that is not ours.
   RMDir "$INSTDIR\data\locale"

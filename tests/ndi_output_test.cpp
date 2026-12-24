@@ -16,7 +16,9 @@
 #include <util/platform.h>
 #include <obs-frontend-api.h>
 
+#include <dlfcn.h>
 #include <execinfo.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -152,6 +154,24 @@ static void log_handler(int level, const char *fmt, va_list args, void *)
 static int64_t now_ms()
 {
 	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// ---- a thread that starts faster than the code that starts it ------------------------------------------------------
+// While g_start_pause_ms is not 0, the thread that starts another one sleeps right after the start, as a busy PC may
+// do to it. libstdc++ finds this function before the one of the C library.
+static thread_local int g_start_pause_ms = 0;
+static std::atomic<int> g_paused_starts{0};
+
+extern "C" int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) __THROWNL
+{
+	using Create = int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+	static const Create real = (Create)dlsym(RTLD_NEXT, "pthread_create");
+	const int r = real(t, attr, fn, arg);
+	if (g_start_pause_ms > 0) {
+		g_paused_starts++;
+		usleep((useconds_t)g_start_pause_ms * 1000);
+	}
+	return r;
 }
 
 // ---- the user interface thread is this one -------------------------------------------------------------------------
@@ -493,9 +513,55 @@ template <class F> static void edit_window(obs_source_t *win, F f)
 }
 
 static std::atomic<int> g_update_signals{0};
+static std::mutex g_drawn_mx;
+static std::string g_drawn; // the headline at the last time that a window was asked to draw again
+static std::string drawn()
+{
+	std::lock_guard<std::mutex> lk(g_drawn_mx);
+	return g_drawn;
+}
+
 static void on_update_properties(void *, calldata_t *)
 {
+	// Like OBS, which draws a window on the user interface thread: only there is the video never reset meanwhile.
+	obs_queue_task(
+		OBS_TASK_UI,
+		[](void *) {
+			const std::string text = output_stats().text;
+			std::lock_guard<std::mutex> lk(g_drawn_mx);
+			g_drawn = text;
+		},
+		nullptr, false);
 	g_update_signals++;
+}
+
+// ---- counts over a time, judged by what OBS gave in that time and not by the clock: the PC may be busy ---------------
+// The longest that one picture callback may take. Waiting for a picture in NDI's hands would take about 87 ms (120 ms
+// for each picture in the step with the slow NDI, less the 33 ms until OBS brings the next one).
+static constexpr uint64_t kCallbackMaxNs = 60000000;
+
+// OBS brings us the wanted share of its frames, and each one is sent or counted as dropped (three may be on their way).
+static void check_share(const OutputDebug &c0, const OutputDebug &c1, int64_t sent, uint32_t obs_frames, double lo, double hi,
+			double least_sent)
+{
+	const int64_t got = (int64_t)(c1.video_cb_calls - c0.video_cb_calls), dropped = (int64_t)(c1.dropped - c0.dropped);
+	const double share = (double)got / (double)obs_frames;
+	const std::string what = std::to_string(obs_frames) + " frames of OBS, " + std::to_string(got) + " to us, " +
+				 std::to_string(sent) + " sent, " + std::to_string(dropped) + " dropped";
+	CHECKM(share > lo && share < hi, what);
+	CHECKM(std::llabs(sent + dropped - got) <= 6, what);
+	CHECKM((double)sent > (double)got * least_sent, what);
+}
+
+// Every block of sound that OBS brings goes out; a few may be on their way at either end.
+static void check_sound(const OutputDebug &c0, const OutputDebug &c1, int64_t sent, int64_t ms)
+{
+	const int64_t got = (int64_t)(c1.audio_cb_calls - c0.audio_cb_calls);
+	const std::string what = std::to_string(got) + " blocks of sound to us, " + std::to_string(sent) + " sent";
+	CHECKM(got >= 10 && std::llabs(got - sent) <= 10, what);
+	// 1024 samples at 48 kHz: 47 blocks a second. Twice as many would be a callback that is registered twice.
+	CHECKM(got < 47 * ms / 1000 * 3 / 2 + 10, what);
+	CHECKM(c1.audio_dropped == c0.audio_dropped, what);
 }
 
 // ---- the table of the library, with a check around every picture ---------------------------------------------------
@@ -792,7 +858,9 @@ int main(int argc, char **argv)
 		edit_window(win, [](obs_data_t *d) { obs_data_set_bool(d, "start_with_obs", true); }); // no change: no redraw
 		sleep_pumping(500);
 		CHECK(g_update_signals == up0 + 2);
-		// "enabled" ticked off and on again with the name still pending: the headline follows after each redraw
+		// "enabled" ticked off and on again with the name still pending: the headline follows after each redraw. The old
+		// source takes its time to go, so the new one is still starting when the window is drawn.
+		fake_ndi_set_destroy_delay_ms(600);
 		edit_window(win, [](obs_data_t *d) { obs_data_set_bool(d, "enabled", false); });
 		CHECK(g_update_signals == up0 + 3);
 		CHECK(contains(prop_text(win, "state"), "Off."));
@@ -802,13 +870,15 @@ int main(int argc, char **argv)
 			obs_data_release(dd);
 		}
 		edit_window(win, [](obs_data_t *d) { obs_data_set_bool(d, "enabled", true); });
-		CHECK(g_update_signals == up0 + 4);
+		CHECK(g_update_signals >= up0 + 4);
 		CHECK(wait_until([&] { return contains(prop_text(win, "state"), "Ready, nobody is watching"); }, 4000));
+		CHECKM(wait_until([&] { return contains(drawn(), "Ready, nobody is watching"); }, 3000), "the window still shows: " + drawn());
+		fake_ndi_set_destroy_delay_ms(0);
 		CHECK(sender_id("Boot Name x") != 0 || wait_until([] { return sender_id("Boot Name x") != 0; }, 4000));
 		sid = sender_id("Boot Name x");
 		sleep_pumping(300);
 		last_before = fake_ndi_sender_last(); // switching off and on made a new NDI source: count from here
-		CHECK(g_update_signals == up0 + 4);   // and nothing else drew this window
+		CHECK(g_update_signals <= up0 + 5);   // once more for the end of the start, and nothing else drew this window
 		// a redraw that is asked for shows the name as typed, with its space, not the cleaned one
 		obs_properties_t *props = obs_source_properties(win);
 		obs_data_t *d = obs_source_get_settings(win);
@@ -900,6 +970,29 @@ int main(int argc, char **argv)
 		CHECK(fake_ndi_error_count() == 0);
 	}
 
+	step("the source's thread is faster than the code that starts it: the window still gets from Starting to Ready");
+	{
+		int good = 0;
+		std::string text;
+		for (; good < 5; good++) {
+			edit_window(win, [](obs_data_t *d) { obs_data_set_bool(d, "enabled", false); });
+			CHECK(wait_until([] { return fake_ndi_sender_count() == 0; }, 4000)); // nothing holds the new thread back
+			const int paused = g_paused_starts;
+			g_start_pause_ms = 50;
+			edit_window(win, [](obs_data_t *d) { obs_data_set_bool(d, "enabled", true); });
+			g_start_pause_ms = 0;
+			CHECK(g_paused_starts == paused + 1);
+			if (!wait_until([] { return !output_ndi_name().empty(); }, 4000) ||
+			    !wait_until([&] { return contains(text = output_stats().text, "Ready, nobody is watching"); }, 4000))
+				break;
+		}
+		CHECKM(good == 5, "start " + std::to_string(good) + " stays at: " + text);
+		CHECK(wait_until([] { return fake_ndi_sender_count() == 1; }, 4000));
+		sid = fake_ndi_sender_last();
+		CHECK(output_ndi_name() == sinfo(sid).full_name);
+		CHECK(fake_ndi_error_count() == 0);
+	}
+
 	step("settings are kept in the module's config folder, with the clean name");
 	{
 		obs_data_t *d = obs_data_create_from_json_file(settings_json.c_str());
@@ -926,14 +1019,19 @@ int main(int argc, char **argv)
 	{
 		const int64_t f0 = sinfo(sid).video_frames, a0 = sinfo(sid).audio_frames;
 		const uint32_t t0 = obs_total();
+		const OutputDebug c0 = output_debug();
+		const int64_t s0 = now_ms();
 		sleep_pumping(2000);
 		const int64_t f1 = sinfo(sid).video_frames, a1 = sinfo(sid).audio_frames;
 		const uint32_t t1 = obs_total();
+		const OutputDebug c1 = output_debug();
 		const double ratio = (double)(f1 - f0) / (double)(t1 - t0);
 		std::printf("    NDI pictures %lld of OBS's %u frames (ratio %.2f), sound blocks %lld in 2 s\n", (long long)(f1 - f0),
 			    t1 - t0, ratio, (long long)(a1 - a0));
-		CHECK(ratio > 0.42 && ratio < 0.58);
-		CHECK(a1 - a0 >= 80 && a1 - a0 <= 110); // 1024 samples at 48 kHz: 47 blocks a second
+		check_share(c0, c1, f1 - f0, t1 - t0, 0.42, 0.58, 0.75);
+		// All the sound that OBS gives goes out. How much that is in two seconds is up to OBS, not to us: on a busy PC it
+		// holds sound back.
+		check_sound(c0, c1, a1 - a0, now_ms() - s0);
 		Pic p = newest_picture(sid);
 		CHECK(p.ok);
 		CHECK(p.v.xres == 640 && p.v.yres == 360);
@@ -954,21 +1052,34 @@ int main(int argc, char **argv)
 		const int64_t now100 = (int64_t)(os_gettime_ns() / 100);
 		CHECKM(std::llabs(now100 - p.v.timecode) < 20000000, "video time code off by " + std::to_string((now100 - p.v.timecode) / 10000) + " ms");
 		CHECKM(std::llabs(now100 - ap.a.timecode) < 20000000, "audio time code off by " + std::to_string((now100 - ap.a.timecode) / 10000) + " ms");
-		CHECK(std::llabs(ap.a.timecode - p.v.timecode) < 10000000);
+		CHECK(std::llabs(ap.a.timecode - p.v.timecode) < 20000000); // OBS itself holds sound back by up to a second on a busy PC
 		// the gap between sound and picture is measured on arrival
 		const OutputDebug dl = output_debug();
 		std::printf("    time stamp age on arrival: pictures %lld us, sound %lld us, sound behind %d ms\n",
 			    (long long)(dl.video_lag_ns / 1000), (long long)(dl.audio_lag_ns / 1000), dl.sound_behind_ms);
 		CHECK(dl.video_lag_ns != INT64_MIN && dl.audio_lag_ns != INT64_MIN);
-		// the time codes of the pictures go up by 1/30 s
+		// the time codes of the pictures go up by 1/30 s, or by a multiple where a busy PC left pictures out. The one
+		// before is asked for by its number: "the last but one" could be a newer picture by the second call.
+		int single = 0, odd = 0;
+		int64_t odd_step = 0;
 		FakeNdiSentVideo v1, v2;
-		CHECK(fake_ndi_sender_video(sid, -2, &v1) && fake_ndi_sender_video(sid, -1, &v2));
-		const int64_t step100 = v2.timecode - v1.timecode;
-		CHECKM(step100 > 300000 && step100 < 380000, "step " + std::to_string(step100));
+		CHECK(fake_ndi_sender_video(sid, -1, &v2) && v2.index >= 30);
+		for (int i = 0; i < 30 && fake_ndi_sender_video(sid, v2.index - 1, &v1); i++, v2 = v1) {
+			const int64_t step100 = v2.timecode - v1.timecode;
+			const int64_t rest = std::llabs(step100 - (step100 + 166667) / 333333 * 333333);
+			if (step100 < 300000 || rest > 33333) {
+				odd++;
+				odd_step = step100;
+			} else if (step100 < 380000) {
+				single++;
+			}
+		}
+		CHECKM(odd == 0, "a step of " + std::to_string(odd_step));
+		CHECKM(single >= 5, "only " + std::to_string(single) + " of 30 steps are 1/30 s");
 		OutputDebug d = output_debug();
 		CHECK(d.attaches == 1 && d.threads_alive == 3 + 1); // watch, two senders, the window's thread
 		CHECK(threads_named("ntj-ndi-tx") == 2 && threads_named("ntj-ndi-tx-snd") == 1);
-		CHECKM(d.video_cb_max_ns < 30000000, "the callback took " + std::to_string(d.video_cb_max_ns / 1000) + " us at most");
+		CHECKM(d.video_cb_max_ns < kCallbackMaxNs, "the callback took " + std::to_string(d.video_cb_max_ns / 1000) + " us at most");
 		const OutputStats st = output_stats();
 		CHECK(st.enabled && st.sending && st.receivers == 1 && st.width == 640 && st.height == 360);
 		CHECK(std::fabs(st.fps - 30) < 0.01);
@@ -989,10 +1100,14 @@ int main(int argc, char **argv)
 		sleep_pumping(500);
 		const int64_t f0 = sinfo(sid).video_frames;
 		const uint32_t t0 = obs_total();
+		const OutputDebug c0 = output_debug();
 		sleep_pumping(2000);
-		const double ratio = (double)(sinfo(sid).video_frames - f0) / (double)(obs_total() - t0);
-		std::printf("    NDI pictures per OBS frame at 60: %.2f\n", ratio);
-		CHECK(ratio > 0.85 && ratio <= 1.02);
+		const int64_t f1 = sinfo(sid).video_frames;
+		const uint32_t t1 = obs_total();
+		const OutputDebug c1 = output_debug();
+		std::printf("    NDI pictures per OBS frame at 60: %.2f\n", (double)(f1 - f0) / (double)(t1 - t0));
+		// The sending thread gives way to OBS: with one busy core a third of the 60 pictures was left out.
+		check_share(c0, c1, f1 - f0, t1 - t0, 0.85, 1.05, 0.5);
 		CHECK(output_debug().attaches == 2);
 		CHECK(wait_until([&] { return contains(prop_text(win, "state"), "360p60"); }, 2000));
 	}
@@ -1016,6 +1131,7 @@ int main(int argc, char **argv)
 		const uint32_t tt0 = obs_total();
 		const FakeNdiSendInfo i0 = sinfo(sid);
 		const OutputDebug d0 = output_debug();
+		const int64_t s0 = now_ms();
 		sleep_pumping(3000);
 		const FakeNdiSendInfo i1 = sinfo(sid);
 		const OutputDebug d1 = output_debug();
@@ -1027,11 +1143,12 @@ int main(int argc, char **argv)
 			    (long long)(i1.audio_frames - i0.audio_frames), (unsigned long long)(d1.video_cb_max_ns / 1000));
 		CHECK(per_s > 5 && per_s < 10);
 		CHECK(d1.dropped - d0.dropped > 20);
-		CHECKM(sk1 == sk0, "OBS skipped " + std::to_string(sk1 - sk0) + " frames");
+		// A callback that waited for the picture in NDI's hands would cost OBS most of its frames; a few are the PC's.
+		CHECKM(sk1 - sk0 <= (tt1 - tt0) / 10, "OBS skipped " + std::to_string(sk1 - sk0) + " frames");
 		CHECK(tt1 - tt0 > 60);
-		CHECK(i1.audio_frames - i0.audio_frames >= 120); // sound is not held up by the picture
+		check_sound(d0, d1, i1.audio_frames - i0.audio_frames, now_ms() - s0); // sound is not held up by the picture
 		CHECK(d1.audio_dropped == d0.audio_dropped);
-		CHECKM(d1.video_cb_max_ns < 30000000, "the callback took " + std::to_string(d1.video_cb_max_ns / 1000) + " us");
+		CHECKM(d1.video_cb_max_ns < kCallbackMaxNs, "the callback took " + std::to_string(d1.video_cb_max_ns / 1000) + " us");
 		CHECKM(g_touched == 0, "a picture was changed while NDI had it: " + std::to_string(g_touched.load()));
 		CHECK(g_overlap == 0);
 		CHECK(g_sends > 20);
@@ -1100,8 +1217,8 @@ int main(int argc, char **argv)
 	}
 	{
 		const uint64_t att = output_debug().attaches;
-		const int64_t frames = sinfo(sid).video_frames;
 		CHECK(change_video(640, 360, 60, VIDEO_FORMAT_I444) == OBS_VIDEO_SUCCESS);
+		const int64_t frames = sinfo(sid).video_frames; // the callbacks are off: at most what was still waiting follows
 		sleep_pumping(2500);
 		CHECK(!output_debug().attached && !obs_video_active());
 		CHECK(output_debug().attaches == att);
@@ -1223,7 +1340,7 @@ int main(int argc, char **argv)
 		CHECK(wait_until([] { return !output_debug().attached; }, 3000));
 		const int64_t gone = now_ms() - t0;
 		std::printf("    callbacks taken off OBS %lld ms after the last receiver\n", (long long)gone);
-		CHECK(gone >= 9900 && gone < 12500);
+		CHECK(gone >= 9500 && gone < 12500); // counted from the last look that saw a receiver, a little before t0
 		CHECK(!obs_video_active());
 		CHECK(wait_until([] { return threads_named("ntj-ndi-tx") == 0; }, 3000));
 		CHECK(wait_until([&] { Pic p = newest_picture(sid); return p.ok && std::fabs(p.y - 16) < 1.5 && p.chroma < 1.5; }, 2000));

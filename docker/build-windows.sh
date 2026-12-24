@@ -20,7 +20,8 @@ fetch() { # url sha256 file
   fi
   rm -f "$file"
   mkdir -p "$(dirname "$file")"
-  curl --fail --location --silent --show-error --max-time 540 -o "$file" "$url"
+  # A clean machine has no cache: one dropped connection must not cost the whole build.
+  curl --fail --location --silent --show-error --max-time 540 --retry 2 --retry-delay 5 --retry-all-errors -o "$file" "$url"
   echo "$sha  $file" | sha256sum -c -
 }
 

@@ -59,7 +59,16 @@ static pid_t g_sender = 0;
 static void phone(const std::string &json)
 {
 	static std::atomic<bool> never{false};
-	mcam::http_post("127.0.0.1", g_phone_port, "127.0.0.1", "/__set", "application/json", json, mcam::HttpLimits(), never);
+	// The fake phone is a process of its own: right after its start, or on a busy machine, it may not answer in time.
+	// A setting that got lost would make later checks fail for no reason. Setting the same thing twice is harmless.
+	const int64_t start = now_ms();
+	while (!mcam::http_post("127.0.0.1", g_phone_port, "127.0.0.1", "/__set", "application/json", json, mcam::HttpLimits(), never).ok) {
+		if (now_ms() - start > 15000) {
+			check(false, "the fake phone answers");
+			return;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
 }
 
 static void stop_sender()

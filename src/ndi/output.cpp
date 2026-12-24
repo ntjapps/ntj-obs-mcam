@@ -252,6 +252,7 @@ struct Window {
 	std::mutex mx;
 	std::string typed;                 // under mx, as typed, with its spaces
 	std::atomic<bool> name_pending{false}; // typed is not the name that is applied
+	std::atomic<int> waits_from{-1};       // with a pending name: the start state that was drawn last, -1: none is awaited
 };
 
 struct WindowRef {
@@ -405,10 +406,18 @@ void poke_windows()
 	{
 		std::lock_guard<std::mutex> lk(g.wmx);
 		// A window with a name that is being typed is left alone: drawing it again takes the keyboard focus away.
-		for (const WindowRef &r : g.windows)
-			if (!r.w->name_pending)
-				if (obs_source_t *s = obs_weak_source_get_source(r.weak))
-					open.push_back(s);
+		// Except when the output was switched on in it: how that start went is shown, or it would say "Starting" on.
+		const int state = g.sender_state;
+		for (const WindowRef &r : g.windows) {
+			if (r.w->name_pending) {
+				const int from = r.w->waits_from;
+				if (from == -1 || from == state)
+					continue;
+				r.w->waits_from = state == kFailed ? kFailed : -1; // a failed start is tried again
+			}
+			if (obs_source_t *s = obs_weak_source_get_source(r.weak))
+				open.push_back(s);
+		}
 	}
 	for (obs_source_t *s : open) {
 		obs_source_update_properties(s);
@@ -795,18 +804,24 @@ Situation situation_from_mirrors(const Sender *s, int receivers)
 	return sit;
 }
 
+// Only the current source writes the mirrors that the window reads. "current" and the mirrors change together under
+// g.pub (see retire_sender_locked), so that a source on its way out never writes over what the next one has reported.
 void set_state(Sender *s, int st)
 {
+	Global &g = G();
+	std::lock_guard<std::mutex> lk(g.pub);
 	s->state = st;
 	if (s->current)
-		G().sender_state = st;
+		g.sender_state = st;
 }
 
 void set_receivers(Sender *s, int n)
 {
+	Global &g = G();
+	std::lock_guard<std::mutex> lk(g.pub);
 	s->receivers = n;
 	if (s->current)
-		G().receivers = n;
+		g.receivers = n;
 }
 
 // NDI wants a name only once, and a source that is going away keeps its name until send_destroy has returned. So a new
@@ -1007,8 +1022,10 @@ void reap_senders_locked(Global &g, int limit_ms)
 			ok = join_worker(s->worker, static_cast<int>(std::max<int64_t>(0, until - now_ms())));
 		else
 			ok = worker_done(s->worker) && join_worker(s->worker, 0);
-		if (ok) {
+		if (ok)
 			s->worker = nullptr;
+		// A sending thread that hangs in NDI still uses this source when it comes back.
+		if (ok && s->users == 0) {
 			delete s;
 			g.retired_senders.erase(g.retired_senders.begin() + static_cast<long>(i));
 		} else if (limit_ms > 0) {
@@ -1122,35 +1139,37 @@ void retire_sender_locked(Global &g)
 		std::lock_guard<std::mutex> lk(g.pub);
 		s->current = false;
 		g.active_full.clear();
+		g.sender_state = -1;
+		g.receivers = 0;
 	}
 	g.retired_senders.push_back(s);
 	g.sender = nullptr;
-	g.sender_state = -1;
-	g.receivers = 0;
 	request_refresh();
 }
 
 void start_sender_locked(Global &g)
 {
 	Sender *s = nullptr;
+	Worker *w = nullptr;
+	// The start values are written before the thread starts. The thread reports "running" by itself and only once: a
+	// "starting" written after that would stay in the window for as long as the source runs.
+	g.sender_state = kStarting;
+	g.receivers = 0;
 	try {
 		s = new Sender;
 		s->name = g.cfg.name;
-		s->worker = start_worker("ntj-ndi-watch", [s] { watch_main(s); });
-		if (!s->worker) {
-			delete s;
-			g.start_failed = true;
-			return;
-		}
+		w = start_worker("ntj-ndi-watch", [s] { watch_main(s); });
 	} catch (...) {
+	}
+	if (!w) {
 		delete s;
+		g.sender_state = -1;
 		g.start_failed = true;
 		return;
 	}
+	s->worker = w;
 	g.start_failed = false;
 	g.sender = s;
-	g.sender_state = kStarting;
-	g.receivers = 0;
 }
 
 void reconcile_locked(Global &g, bool user_action)
@@ -1490,8 +1509,11 @@ void window_update(void *data, obs_data_t *settings)
 		// The name in s is not used. A window with a name that is being typed is skipped by poke_windows, so when
 		// another setting changed in it (the headline depends on it) it is drawn again here, once: the focus is on
 		// the control that was just changed, and the typed text stays.
-		if (apply_settings(s) && w && w->name_pending && w->source)
+		if (apply_settings(s) && w && w->name_pending && w->source) {
+			const int state = G().sender_state; // read before drawing: what comes after it is drawn by poke_windows
+			w->waits_from = state == kStarting || state == kFailed ? state : -1;
 			obs_source_update_properties(w->source);
+		}
 	} catch (...) {
 	}
 }

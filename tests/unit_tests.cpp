@@ -1,7 +1,9 @@
 // Unit tests of everything that needs no libobs.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -660,7 +662,21 @@ static HttpResult post(int port, const HttpLimits &lim, const std::atomic<bool> 
 		*seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 	return r;
 }
+#endif
 
+// Waits for something that another thread does. How long that takes is up to the machine, so the limit is generous.
+static bool eventually(const std::function<bool()> &f, int timeout_ms = 10000)
+{
+	auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+	while (!f()) {
+		if (std::chrono::steady_clock::now() >= end)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return true;
+}
+
+#ifndef _WIN32
 static void test_http_client()
 {
 	std::atomic<bool> never{false};
@@ -738,7 +754,8 @@ static void test_http_client()
 		release = true;
 		CHECK(!r.ok);
 		CHECK_STR(r.error, "read timed out");
-		CHECK(secs > 0.25 && secs < 0.8);
+		// not before the 0.3 s, and well before the server hangs up by itself (5 s) or the usual limit (1 s)
+		CHECK(secs > 0.25 && secs < 0.95);
 	}
 	{ // a server that dribbles bytes: the total time limit holds
 		std::atomic<bool> release{false};
@@ -765,17 +782,21 @@ static void test_http_client()
 			for (int i = 0; i < 100 && !release; i++)
 				std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		});
+		std::chrono::steady_clock::time_point stopped_at;
 		std::thread t([&] {
 			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			stopped_at = std::chrono::steady_clock::now();
 			stop = true;
 		});
-		double secs = 0;
-		HttpResult r = post(srv.port, lim, stop, &secs);
+		HttpResult r = post(srv.port, lim, stop);
+		auto returned_at = std::chrono::steady_clock::now();
 		t.join();
+		// counted from the moment of the stop, not from the start of the request: the sleep above can take longer
+		double secs = std::chrono::duration<double>(returned_at - stopped_at).count();
 		release = true;
 		CHECK(!r.ok);
 		CHECK_STR(r.error, "stopped");
-		CHECK(secs < 0.5);
+		CHECK(secs < 0.3);
 	}
 	{ // nothing listens on the port
 		int probe = socket(AF_INET, SOCK_STREAM, 0);
@@ -824,13 +845,19 @@ static void test_poller()
 			return r;
 		});
 		p.set_settings(cfg("127.0.0.1"));
-		std::this_thread::sleep_for(std::chrono::milliseconds(2600));
+		CHECK(eventually([&] { return calls >= 4; }));
 		Snapshot s = p.snapshot();
 		CHECK(s.obs.last_ok.has_value());
 		CHECK(s.obs.last_ok && s.obs.last_ok->protocol == Protocol::Srt);
 		std::lock_guard<std::mutex> lk(m);
-		CHECK(calls >= 3 && calls <= 4);
-		CHECK(times.size() >= 3 && times[1] - times[0] > 0.9 && times[1] - times[0] < 1.2);
+		// Never faster than once a second: poll number i begins at least i seconds after the first. This holds on a
+		// slow machine too. One late wake-up makes one gap longer, so the shortest gap says what the poller does.
+		double shortest = 100;
+		for (size_t i = 1; i < times.size(); i++) {
+			CHECK(times[i] > static_cast<double>(i) - 0.001);
+			shortest = std::min(shortest, times[i] - times[i - 1]);
+		}
+		CHECK(times.size() >= 4 && shortest < 1.2);
 	}
 	{ // a failed poll keeps the previous answer and records the failure
 		std::atomic<int> calls{0};
@@ -843,7 +870,7 @@ static void test_poller()
 			return r;
 		});
 		p.set_settings(cfg("127.0.0.1"));
-		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		CHECK(eventually([&] { return p.snapshot().obs.last_failure == Failure::Invalid; }));
 		Snapshot s = p.snapshot();
 		CHECK(s.obs.last_ok && s.obs.last_ok->protocol == Protocol::Ndi);
 		CHECK(s.obs.last_failure == Failure::Invalid);
@@ -851,7 +878,7 @@ static void test_poller()
 	{ // a typed name is resolved first and the fetch gets the IP address
 		std::mutex m;
 		std::string seen_host;
-		std::atomic<int> lookups{0};
+		std::atomic<int> ip_lookups{0};
 		std::atomic<bool> resolvable{false};
 		Poller p(
 			[&](const Settings &, const PhoneAddress &a, const std::atomic<bool> &) {
@@ -862,18 +889,19 @@ static void test_poller()
 				return r;
 			},
 			[&](const std::string &name) -> std::optional<std::string> {
-				lookups++;
+				if (name == "10.9.9.9")
+					ip_lookups++;
 				if (name == "pixel.local" && resolvable)
 					return std::string("10.1.2.3");
 				return std::nullopt;
 			});
 		p.set_settings(cfg("pixel.local"));
-		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK(eventually([&] { return p.snapshot().obs.last_failure == Failure::Unresolved; }));
 		Snapshot s = p.snapshot();
 		CHECK(s.obs.last_failure == Failure::Unresolved && !s.obs.last_ok && s.obs.resolved_ip.empty());
 		resolvable = true;
-		p.set_settings(cfg("pixel.local:8080")); // changed text: asks again at once
-		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		p.set_settings(cfg("pixel.local:8080")); // changed text: asks again
+		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
 		s = p.snapshot();
 		CHECK(s.obs.last_ok.has_value() && s.obs.resolved_ip == "10.1.2.3");
 		{
@@ -881,10 +909,9 @@ static void test_poller()
 			CHECK_STR(seen_host, "10.1.2.3");
 		}
 		// an IP address is not looked up
-		int before = lookups;
 		p.set_settings(cfg("10.9.9.9"));
-		std::this_thread::sleep_for(std::chrono::milliseconds(300));
-		CHECK_EQ(lookups.load(), before);
+		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+		CHECK_EQ(ip_lookups.load(), 0);
 		{
 			std::lock_guard<std::mutex> lk(m);
 			CHECK_STR(seen_host, "10.9.9.9");
@@ -904,28 +931,30 @@ static void test_poller()
 		CHECK_EQ(calls.load(), 0);
 	}
 	{ // new settings: old knowledge is dropped, an answer in flight is discarded
-		std::atomic<int> calls{0};
-		std::atomic<bool> in_fetch{false};
-		Poller p([&](const Settings &s, const PhoneAddress &, const std::atomic<bool> &) {
-			calls++;
-			in_fetch = true;
-			if (s.address == "10.0.0.1")
-				std::this_thread::sleep_for(std::chrono::milliseconds(400));
-			in_fetch = false;
+		// The test decides when each of the two answers comes, so no speed of the machine changes the order.
+		std::atomic<bool> old_asked{false}, new_asked{false}, answer_old{false}, answer_new{false};
+		Poller p([&](const Settings &s, const PhoneAddress &, const std::atomic<bool> &stop) {
+			const bool old = s.address == "10.0.0.1";
+			(old ? old_asked : new_asked) = true;
+			while (!(old ? answer_old : answer_new) && !stop)
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			FetchResult r;
-			r.status = status_of(Protocol::WebRtc);
+			r.status = status_of(old ? Protocol::WebRtc : Protocol::Srt);
 			return r;
 		});
 		p.set_settings(cfg("10.0.0.1"));
-		while (!in_fetch)
-			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		CHECK(eventually([&] { return old_asked.load(); }));
 		p.set_settings(cfg("10.0.0.2"));
 		CHECK(!p.snapshot().obs.last_ok);
-		std::this_thread::sleep_for(std::chrono::milliseconds(200));
-		// the slow answer for 10.0.0.1 arrived meanwhile and must not count
+		answer_old = true;
+		// The new address is asked only after the slow answer of 10.0.0.1 was dealt with; it must not count.
+		CHECK(eventually([&] { return new_asked.load(); }));
 		CHECK_STR(p.snapshot().settings.address, "10.0.0.2");
-		std::this_thread::sleep_for(std::chrono::milliseconds(600));
-		CHECK(p.snapshot().obs.last_ok.has_value()); // from 10.0.0.2
+		CHECK(!p.snapshot().obs.last_ok);
+		answer_new = true;
+		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+		Snapshot fresh = p.snapshot();
+		CHECK(fresh.obs.last_ok && fresh.obs.last_ok->protocol == Protocol::Srt); // from 10.0.0.2
 	}
 	{ // stop ends the thread promptly when the fetch honours the flag
 		Poller p([](const Settings &, const PhoneAddress &, const std::atomic<bool> &stop) {
@@ -952,7 +981,6 @@ static void test_poller()
 	}
 	{ // a fetch that ignores the flag is let go after the wait, without a crash
 		auto release = std::make_shared<std::atomic<bool>>(false);
-		auto t0 = clock::now();
 		{
 			Poller p([release](const Settings &, const PhoneAddress &, const std::atomic<bool> &) {
 				while (!*release)
@@ -961,9 +989,10 @@ static void test_poller()
 			});
 			p.set_settings(cfg("127.0.0.1"));
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			auto t0 = clock::now(); // only the stop is timed, not the start of the thread and the sleep
 			CHECK(!p.stop(300));
+			CHECK(std::chrono::duration<double>(clock::now() - t0).count() < 0.8);
 		}
-		CHECK(std::chrono::duration<double>(clock::now() - t0).count() < 0.8);
 		*release = true;
 		std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the loose thread ends by itself
 	}

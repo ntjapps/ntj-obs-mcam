@@ -10,6 +10,7 @@
 // own code on the stand-in NDI library of tests/fake_ndi.cpp.
 //
 // usage: headless_test <plugin.so> <plugin data dir> <fake phone port> <dir of the stand-in NDI library>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -273,7 +274,10 @@ static std::string phone_post(const char *path, const std::string &body)
 }
 static void phone(const std::string &json)
 {
-	phone_post("/__set", json);
+	// The fake phone is a process of its own: right after its start, or on a busy machine, it may not answer in time.
+	// A setting that got lost would make later checks fail for no reason. Setting the same thing twice is harmless.
+	bool answered = wait_until([&] { return !phone_post("/__set", json).empty(); }, 15000);
+	CHECK(answered, "the fake phone does not answer");
 }
 
 static obs_data_t *phone_log()
@@ -397,6 +401,7 @@ int main(int argc, char **argv)
 	phone("{\"mode\":\"normal\",\"live\":true,\"protocol\":\"webrtc\",\"width\":1280,\"height\":720}");
 
 	step("create the source");
+	const int64_t polling_since = now_ms();
 	obs_data_t *settings = obs_data_create();
 	obs_data_set_string(settings, "host", phone_addr.c_str());
 	obs_data_set_int(settings, "srt_port", 9999);
@@ -441,23 +446,29 @@ int main(int argc, char **argv)
 		obs_data_t *log = phone_log();
 		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
 		size_t n = obs_data_array_count(arr);
-		CHECK(n >= 4 && n <= 8, "%zu requests in about 6 s", n);
+		// Not more than one a second for as long as the source exists, however long the steps before this one took.
+		const int64_t ms = now_ms() - polling_since;
+		CHECK(n >= 4 && (int64_t)n <= ms / 1000 + 1, "%zu requests in %lld ms", n, (long long)ms);
 		bool all_ok = n > 0;
-		double first = 0, last = 0;
+		std::vector<double> gaps;
+		double last = 0;
 		for (size_t i = 0; i < n; i++) {
 			obs_data_t *item = obs_data_array_item(arr, i);
 			if (obs_data_get_int(item, "srtPort") != 9999 ||
 			    std::string(obs_data_get_string(item, "contentType")) != "application/json" ||
 			    std::string(obs_data_get_string(item, "host")) != phone_addr)
 				all_ok = false;
-			if (i == 0)
-				first = obs_data_get_double(item, "t");
-			last = obs_data_get_double(item, "t");
+			const double t = obs_data_get_double(item, "t");
+			if (i > 0)
+				gaps.push_back(t - last);
+			last = t;
 			obs_data_release(item);
 		}
 		CHECK(all_ok, "a request had a wrong srtPort, Content-Type or Host");
-		double avg = n > 1 ? (last - first) / (double)(n - 1) : 0;
-		CHECK(avg > 0.95 && avg < 1.1, "average gap %.3f s", avg);
+		// The gap in the middle of the sorted ones: one late wake-up of either process does not move it, an average it does.
+		std::sort(gaps.begin(), gaps.end());
+		const double middle = gaps.empty() ? 0 : gaps[gaps.size() / 2];
+		CHECK(middle > 0.95 && middle < 1.1, "usual gap %.3f s", middle);
 		obs_data_array_release(arr);
 		obs_data_array_t *ref = obs_data_get_array(log, "refused");
 		CHECK(obs_data_array_count(ref) == 0, "the phone refused %zu requests", obs_data_array_count(ref));

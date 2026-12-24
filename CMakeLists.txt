@@ -187,6 +187,8 @@ if(NTJ_BUILD_PLUGIN)
     LIBRARY DESTINATION ${NTJ_BINARY_DIR}
     RUNTIME DESTINATION ${NTJ_BINARY_DIR})
   install(DIRECTORY data/ DESTINATION ntj-obs-mcam/data)
+  # The licences ask that these texts go with the program.
+  install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ntj-obs-mcam)
 endif()
 
 if(NTJ_BUILD_HEADLESS_TEST)

@@ -802,7 +802,9 @@ int main(int argc, char **argv)
 		int64_t fresh = now_ms() - b;
 		CHECKM(fresh >= 200, std::to_string(fresh) + " ms: no new pair of readings"); // two readings 250 ms apart
 		CHECK(use >= 0 && use <= 100);
-		std::this_thread::sleep_for(std::chrono::milliseconds(120));
+		// 200 of the 250 ms are over, so about 50 are left. A sampler that began again would take the full 250, and
+		// the limit lies between the two with room for a late wake-up.
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
 		int64_t c = now_ms();
 		sampler.use_percent(); // the last reading is young: only the rest of the 250 ms is waited
 		CHECKM(now_ms() - c < 200, std::to_string(now_ms() - c) + " ms");

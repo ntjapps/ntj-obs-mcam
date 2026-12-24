@@ -15,10 +15,10 @@ fail() { echo "FAIL: $1"; exit 1; }
 run() { timeout 60 wine "$@"; }
 installed_version() { (run reg query "$ours" /reg:64 /v DisplayVersion 2>/dev/null || true) | tr -d '\r' | awk '/DisplayVersion/ {print $3}'; }
 pretend_obs() { run reg add "$obs" /reg:32 /v DisplayVersion /d "$1" /f >/dev/null; }
-files() { (cd "$plugin" && find . -type f | sort | tr '\n' ' '); }
-all='./data/locale/en-US.ini ./ntj-obs-mcam.dll ./uninstall.exe '
+files() { (cd "$plugin" && find . -type f | LC_ALL=C sort | tr '\n' ' '); }
+all='./LICENSE ./THIRD_PARTY_NOTICES.md ./data/locale/en-US.ini ./ntj-obs-mcam.dll ./uninstall.exe '
 
-timeout 120 wineboot -i >/dev/null 2>&1
+timeout 120 wineboot -i >/tmp/wineboot.log 2>&1 || { code=$?; cat /tmp/wineboot.log; fail "Wine does not start (exit code $code, 124 is the time limit)"; }
 
 echo "== an OBS that is too old is refused"
 pretend_obs 32.1.2

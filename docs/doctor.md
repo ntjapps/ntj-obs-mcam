@@ -101,7 +101,7 @@ Note fields: `level` (`ok`, `advice` or `warning`) and `text` (at most 240 bytes
 Example:
 
 ```json
-{"plugin":"mcam","plugin_version":"0.2.0","contract":1,
+{"plugin":"mcam","plugin_version":"0.1.0","contract":1,
  "state":"2 phones reached, 1 live.",
  "workloads":[{"kind":"receive","label":"Cam 1 (SRT)","count":1,"width":1280,"height":720,"fps":30,"bitrate_kbps":6000,"active":true}],
  "network_down_kbps":6000,
