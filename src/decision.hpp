@@ -15,6 +15,7 @@ constexpr int kDefaultPhonePort = 8080;
 constexpr int kDefaultSrtPort = 9999;
 constexpr int kMaxSize = 7680;
 constexpr int kMaxLatencyMs = 10000;
+constexpr int kMaxFps = 240;
 constexpr size_t kMaxNdiNameLength = 256;
 constexpr size_t kMaxPhoneNameLength = 200;
 
@@ -51,7 +52,7 @@ struct RawValue {
 };
 
 struct RawStatus {
-	RawValue app, api, name, live, protocol, width, height;
+	RawValue app, api, name, live, protocol, width, height, fps;
 	RawValue srt, srt_latency_ms, srt_to_you;
 	RawValue ndi, ndi_source;
 };
@@ -62,6 +63,7 @@ struct PhoneStatus {
 	Protocol protocol = Protocol::WebRtc;
 	int width = 0;
 	int height = 0;
+	int fps = 0; // 0 when the phone did not say, or said something that is not a frame rate
 	int srt_latency_ms = 0;
 	bool srt_to_you = false;
 	std::string ndi_source;

@@ -31,8 +31,10 @@ work=$(mktemp -d /tmp/ntj-win.XXXXXX)
 mkdir "$work/src" "$work/dll" "$work/implib" "$work/gen" "$work/build"
 
 echo "== headers from the OBS $OBS_VERSION source release"
-tar -xzf /cache/obs-src/obs-sources.tar.gz -C "$work/src" "obs-studio-${OBS_VERSION}-sources/libobs"
+tar -xzf /cache/obs-src/obs-sources.tar.gz -C "$work/src" "obs-studio-${OBS_VERSION}-sources/libobs" \
+  "obs-studio-${OBS_VERSION}-sources/frontend/api/obs-frontend-api.h"
 libobs_dir="$work/src/obs-studio-${OBS_VERSION}-sources/libobs"
+frontend_dir="$work/src/obs-studio-${OBS_VERSION}-sources/frontend/api"
 # The headers want obsconfig.h, which OBS writes at build time. They only use the release flags.
 cat > "$work/gen/obsconfig.h" <<'HDR'
 #pragma once
@@ -40,12 +42,21 @@ cat > "$work/gen/obsconfig.h" <<'HDR'
 #define OBS_BETA 0
 HDR
 
-echo "== import library from obs.dll of the OBS $OBS_VERSION Windows release"
-unzip -q -j /cache/obs-win/obs-windows-x64.zip bin/64bit/obs.dll -d "$work/dll"
+echo "== import libraries from obs.dll and obs-frontend-api.dll of the OBS $OBS_VERSION Windows release"
+unzip -q -j /cache/obs-win/obs-windows-x64.zip bin/64bit/obs.dll bin/64bit/obs-frontend-api.dll -d "$work/dll"
 (cd "$work/implib" && gendef "$work/dll/obs.dll" && x86_64-w64-mingw32-dlltool -d obs.def -l libobs.dll.a -D obs.dll)
+(cd "$work/implib" && gendef "$work/dll/obs-frontend-api.dll" && \
+  x86_64-w64-mingw32-dlltool -d obs-frontend-api.def -l libobs-frontend-api.dll.a -D obs-frontend-api.dll)
 exported=$(grep -c '^obs_' "$work/implib/obs.def" || true)
 echo "obs.def lists $exported obs_* functions"
 grep -q '^obs_register_source' "$work/implib/obs.def"
+grep -q '^video_output_open' "$work/implib/obs.def"
+grep -q '^obs_output_begin_data_capture' "$work/implib/obs.def"
+# Everything of the frontend that the doctor calls.
+for f in obs_frontend_add_tools_menu_item obs_frontend_open_source_properties obs_frontend_streaming_active \
+  obs_frontend_recording_active obs_frontend_get_streaming_output obs_frontend_get_profile_config obs_frontend_get_current_profile_path; do
+  grep -q "^$f\$" "$work/implib/obs-frontend-api.def" || { echo "FAIL: obs-frontend-api.dll does not export $f"; exit 1; }
+done
 
 echo "== build"
 cmake -S /src -B "$work/build" -G Ninja \
@@ -55,6 +66,8 @@ cmake -S /src -B "$work/build" -G Ninja \
   -DNTJ_BUILD_TESTS=OFF \
   -DNTJ_OBS_INCLUDE_DIR="$libobs_dir;$work/gen" \
   -DNTJ_OBS_IMPORT_LIB="$work/implib/libobs.dll.a" \
+  -DNTJ_FRONTEND_INCLUDE_DIR="$frontend_dir" \
+  -DNTJ_FRONTEND_IMPORT_LIB="$work/implib/libobs-frontend-api.dll.a" \
   -DCMAKE_INSTALL_PREFIX=/out/windows
 cmake --build "$work/build" -j2
 cmake --install "$work/build" --strip
@@ -63,12 +76,13 @@ dll=/out/windows/ntj-obs-mcam/ntj-obs-mcam.dll
 echo "== imports of $dll"
 x86_64-w64-mingw32-objdump -p "$dll" > "$work/dump.txt"
 grep 'DLL Name' "$work/dump.txt" | sort -u | tee "$work/imports.txt"
-allowed='^\s*DLL Name: (obs\.dll|KERNEL32\.dll|msvcrt\.dll|WS2_32\.dll|ADVAPI32\.dll|USER32\.dll|bcrypt\.dll|api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll)$'
+allowed='^\s*DLL Name: (obs\.dll|obs-frontend-api\.dll|KERNEL32\.dll|msvcrt\.dll|WS2_32\.dll|ADVAPI32\.dll|USER32\.dll|bcrypt\.dll|api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll)$'
 if grep -v -E "$allowed" "$work/imports.txt"; then
   echo "FAIL: the DLL imports something that is not obs.dll or a Windows system DLL"
   exit 1
 fi
 grep -q 'DLL Name: obs.dll' "$work/imports.txt"
+grep -q 'DLL Name: obs-frontend-api.dll' "$work/imports.txt"
 if grep -i -E 'libgcc|libstdc|winpthread|libwinpthread' "$work/imports.txt"; then
   echo "FAIL: a runtime library is not linked statically"
   exit 1
@@ -77,7 +91,7 @@ echo "imports ok"
 
 echo "== exports"
 grep -E ' obs_module_[a-z_]+$' "$work/dump.txt" | sort -u
-for f in obs_module_load obs_module_ver obs_module_set_pointer obs_module_set_locale; do
+for f in obs_module_load obs_module_post_load obs_module_unload obs_module_ver obs_module_set_pointer obs_module_set_locale; do
   grep -q " $f\$" "$work/dump.txt" || { echo "FAIL: $f is not exported"; exit 1; }
 done
 echo "exports ok"

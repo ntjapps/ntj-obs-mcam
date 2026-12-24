@@ -14,6 +14,8 @@
 #endif
 
 #include "../src/decision.hpp"
+#include "../src/doctor/section.hpp"
+#include "../src/doctor_section.hpp"
 #include "../src/http.hpp"
 #include "../src/poller.hpp"
 #include "check.hpp"
@@ -966,8 +968,153 @@ static void test_poller()
 	}
 }
 
+// ----------------------------------------------------------- the section for the doctor
+
+static DoctorPhone phone_for_doctor(Protocol p, int w, int h, int fps, bool live = true)
+{
+	DoctorPhone d;
+	d.configured = true;
+	d.reachable = true;
+	d.live = live;
+	d.name = "Cam 1";
+	d.protocol = p;
+	d.width = w;
+	d.height = h;
+	d.fps = fps;
+	return d;
+}
+
+static std::string all_notes(const ntj::doctor::Section &s)
+{
+	std::string out;
+	for (const auto &n : s.notes)
+		out += n.text + "\n";
+	return out;
+}
+
+static bool has(const std::string &hay, const std::string &needle)
+{
+	return hay.find(needle) != std::string::npos;
+}
+
+static void test_fps_of_the_phone()
+{
+	RawStatus r = good_raw();
+	r.fps = RawValue::integer(30);
+	CHECK_EQ(validate_status(r).status.fps, 30);
+	r.fps = RawValue::integer(60);
+	CHECK_EQ(validate_status(r).status.fps, 60);
+	// an odd or missing frame rate is no reason to refuse the phone
+	for (RawValue odd : {RawValue(), RawValue::integer(0), RawValue::integer(-5), RawValue::integer(241), RawValue::real(29.97),
+			     RawValue::string("30"), RawValue::boolean(true), RawValue::null()}) {
+		r.fps = odd;
+		ValidationResult v = validate_status(r);
+		CHECK(v.failure == Failure::None);
+		CHECK_EQ(v.status.fps, 0);
+	}
+}
+
+static void test_doctor_section()
+{
+	CHECK_EQ(phone_bitrate_kbps(1920, 1080, 30), 10000);
+	CHECK_EQ(phone_bitrate_kbps(1280, 720, 30), 6000);
+	CHECK_EQ(phone_bitrate_kbps(854, 480, 30), 3000);
+	CHECK_EQ(phone_bitrate_kbps(1920, 1080, 60), 15000);
+	CHECK_EQ(phone_bitrate_kbps(3840, 2160, 120), 15000);
+	CHECK(phone_bitrate_kbps(7680, 4320, 240) <= 20000);
+
+	// no source at all, and a source without an address
+	ntj::doctor::Section s = build_doctor_section({}, "0.1.0");
+	CHECK_STR(s.plugin, "mcam");
+	CHECK_STR(s.plugin_version, "0.1.0");
+	CHECK_EQ(s.contract, ntj::doctor::kContract);
+	CHECK_STR(s.state, "There is no phone source in OBS.");
+	CHECK(s.workloads.empty() && s.network_down_kbps == 0);
+	DoctorPhone unset;
+	s = build_doctor_section({unset}, "0.1.0");
+	CHECK_STR(s.state, "No phone source has an address yet.");
+	CHECK(s.workloads.empty());
+
+	// a phone that cannot be reached is still counted, as planned load with its last known picture
+	DoctorPhone gone = phone_for_doctor(Protocol::Srt, 1920, 1080, 30);
+	gone.reachable = false;
+	s = build_doctor_section({gone}, "0.1.0");
+	CHECK_STR(s.state, "No phone can be reached.");
+	CHECK_EQ(s.workloads.size(), static_cast<size_t>(1));
+	CHECK(!s.workloads[0].active && s.workloads[0].width == 1920 && s.workloads[0].height == 1080);
+	CHECK_STR(s.workloads[0].label, "Cam 1 (SRT, off now)");
+	CHECK(s.network_down_kbps == 10000);
+	CHECK(has(all_notes(s), "Cam 1 cannot be reached now. For its load 1920x1080 at 30 frames per second is assumed."));
+	// with nothing known about it, 1280x720 at 30 is assumed and said
+	DoctorPhone unknown = gone;
+	unknown.width = unknown.height = unknown.fps = 0;
+	s = build_doctor_section({unknown}, "0.1.0");
+	CHECK(s.workloads.size() == 1 && s.workloads[0].width == 1280 && s.workloads[0].height == 720 && s.workloads[0].fps == 30);
+	CHECK(has(all_notes(s), "1280x720 at 30 frames per second is assumed"));
+
+	// WebRTC and SRT: about 10 Mbps at 1080p30
+	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0");
+	CHECK_STR(s.state, "1 phone reached, 1 live.");
+	CHECK_EQ(s.workloads.size(), static_cast<size_t>(1));
+	CHECK(s.workloads[0].kind == ntj::doctor::Kind::Receive && s.workloads[0].active);
+	CHECK_STR(s.workloads[0].label, "Cam 1 (SRT)");
+	CHECK(s.workloads[0].width == 1920 && s.workloads[0].height == 1080 && s.workloads[0].fps == 30);
+	CHECK(s.network_down_kbps == 10000);
+	CHECK(s.network_up_kbps == 0);
+	CHECK(has(all_notes(s), "WebRTC and SRT"));
+	CHECK(!has(all_notes(s), "Full NDI"));
+	CHECK(s.notes.size() == 1 && s.notes[0].level == ntj::doctor::Level::Ok);
+
+	// NDI: HX3 is about 10 Mbps, full NDI does not fit through a home router
+	DoctorPhone ndi = phone_for_doctor(Protocol::Ndi, 1920, 1080, 30, false);
+	s = build_doctor_section({ndi}, "0.1.0");
+	CHECK_STR(s.state, "1 phone reached, 0 live.");
+	CHECK(!s.workloads[0].active);
+	CHECK(s.network_down_kbps == 10000);
+	CHECK(has(all_notes(s), "NDI HX3 is about 10 Mbps"));
+	CHECK(has(all_notes(s), "Full NDI does not fit through a home router."));
+	CHECK(!has(all_notes(s), "WebRTC and SRT"));
+
+	// an unknown frame rate is assumed and said; 60 frames per second gets advice
+	DoctorPhone nofps = phone_for_doctor(Protocol::WebRtc, 1280, 720, 0);
+	s = build_doctor_section({nofps}, "0.1.0");
+	CHECK(s.workloads[0].fps == 30 && s.network_down_kbps == 6000);
+	CHECK(has(all_notes(s), "did not say its frame rate"));
+	s = build_doctor_section({phone_for_doctor(Protocol::WebRtc, 1920, 1080, 60)}, "0.1.0");
+	CHECK(s.network_down_kbps == 15000);
+	CHECK(has(all_notes(s), "sends 60 frames per second"));
+
+	// several phones: unnamed ones are numbered, many phones together are a warning
+	DoctorPhone a = phone_for_doctor(Protocol::Srt, 1920, 1080, 30);
+	DoctorPhone b = a, c = a;
+	b.name.clear();
+	std::vector<DoctorPhone> three = {a, b, c};
+	s = build_doctor_section(three, "0.1.0");
+	CHECK_STR(s.state, "3 phones reached, 3 live.");
+	CHECK_STR(s.workloads[1].label, "Phone 2 (SRT)");
+	CHECK(s.network_down_kbps == 30000);
+	bool warned = false;
+	for (const auto &n : s.notes)
+		warned = warned || (n.level == ntj::doctor::Level::Warning && has(n.text, "30 Mbps"));
+	CHECK(warned);
+	s = build_doctor_section({a, a}, "0.1.0");
+	for (const auto &n : s.notes)
+		CHECK(n.level != ntj::doctor::Level::Warning);
+
+	// what the doctor receives is what was built, and says nothing about an address
+	s = build_doctor_section(three, "0.1.0");
+	std::string json = ntj::doctor::section_to_json(s);
+	ntj::doctor::ParseResult r = ntj::doctor::parse_section(json, "mcam");
+	CHECK(r.ok && r.problems.empty());
+	CHECK_EQ(r.section.workloads.size(), static_cast<size_t>(3));
+	CHECK_STR(r.section.state, s.state);
+	CHECK(json.find("192.") == std::string::npos && json.find("host") == std::string::npos);
+}
+
 int main()
 {
+	test_fps_of_the_phone();
+	test_doctor_section();
 	test_address();
 	test_validation();
 	test_phone_name();

@@ -3,7 +3,7 @@
 #   /src   the project (read only)
 #   /out   result
 # Builds with -Wall -Wextra -Werror, runs the unit tests, then runs the plugin
-# in a real libobs against the fake phone.
+# in a real libobs against the fake phone, and the doctor.
 set -euo pipefail
 
 work=$(mktemp -d /tmp/ntj-linux.XXXXXX)
@@ -20,6 +20,7 @@ cmake --install "$work/build" --strip
 
 echo "== unit tests"
 timeout 120 "$work/build/unit_tests"
+timeout 120 "$work/build/doctor_unit_tests"
 
 echo "== integration test against the fake phone, in a real libobs"
 port=18080
@@ -41,4 +42,17 @@ timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
   "$port" \
   /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so \
   /usr/share/obs/obs-plugins/obs-ffmpeg
+
+# The doctor: the plugin and a second copy of the doctor module (the test's, playing NTJ Vertical) in a real libobs,
+# with a stand-in for OBS's window. Once with the same version in both, once with the test's copy newer.
+for scenario in tie newer; do
+  echo "== doctor test, scenario: $scenario"
+  timeout 240 xvfb-run -a -s "-screen 0 1280x720x24" \
+    "$work/build/doctor_headless_test" \
+    /out/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so \
+    /out/linux/ntj-obs-mcam/data \
+    "$scenario" \
+    /usr/lib/x86_64-linux-gnu/obs-plugins/obs-x264.so \
+    /usr/share/obs/obs-plugins/obs-x264
+done
 rm -rf "$work"

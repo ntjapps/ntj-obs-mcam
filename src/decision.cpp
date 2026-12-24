@@ -119,6 +119,10 @@ ValidationResult validate_status(const RawStatus &raw)
 	if (!int_in_range(raw.width, 1, kMaxSize, st.width) || !int_in_range(raw.height, 1, kMaxSize, st.height))
 		return fail(Failure::Invalid);
 
+	// The frame rate only feeds the doctor's figures, so a missing or odd one is no reason to refuse the phone.
+	if (!int_in_range(raw.fps, 1, kMaxFps, st.fps))
+		st.fps = 0;
+
 	if (st.protocol == Protocol::Srt) {
 		if (raw.srt.type != RawValue::Type::Object)
 			return fail(Failure::Invalid);

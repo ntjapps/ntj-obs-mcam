@@ -4,9 +4,12 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <algorithm>
 #include <mutex>
+#include <vector>
 
 #include "decision.hpp"
+#include "doctor_section.hpp"
 #include "http.hpp"
 #include "phone_client.hpp"
 #include "poller.hpp"
@@ -35,12 +38,20 @@ struct McamSource {
 	std::string phone_name;
 	int hint_width = 0;
 	int hint_height = 0;
+	// What the doctor is told about the phone. No address in here.
+	bool doctor_configured = false;
+	bool doctor_reachable = false;
+	mcam::PhoneStatus doctor_status;
 
 	// Only the tick thread touches these.
 	mcam::Switcher switcher;
 	std::atomic<int64_t> last_step_ms{0};
 	std::string logged_status;
 };
+
+// Every source that exists, so that the doctor can ask each one. Costs nothing while the doctor is closed.
+std::mutex g_sources_lock;
+std::vector<McamSource *> g_sources;
 
 const char *text(const char *key, const char *fallback)
 {
@@ -112,12 +123,18 @@ void *mcam_create(obs_data_t *settings, obs_source_t *source)
 	s->self = source;
 	s->poller = std::make_unique<mcam::Poller>(mcam::fetch_receiver, mcam::resolve_ipv4);
 	mcam_update(s, settings);
+	std::lock_guard<std::mutex> lk(g_sources_lock);
+	g_sources.push_back(s);
 	return s;
 }
 
 void mcam_destroy(void *data)
 {
 	auto *s = static_cast<McamSource *>(data);
+	{
+		std::lock_guard<std::mutex> lk(g_sources_lock);
+		g_sources.erase(std::remove(g_sources.begin(), g_sources.end(), s), g_sources.end());
+	}
 	if (!s->poller->stop())
 		blog(LOG_WARNING, "[ntj-obs-mcam] the poll thread was still busy and has been let go");
 	drop_child(s, s->pending);
@@ -219,6 +236,10 @@ void mcam_tick(void *data, float)
 		s->phone_name = d.phone_name;
 		s->hint_width = d.width;
 		s->hint_height = d.height;
+		s->doctor_configured = !snap.settings.address.empty();
+		s->doctor_reachable = snap.obs.last_ok && now - snap.obs.last_ok_ms < mcam::kGoneAfterMs;
+		if (snap.obs.last_ok)
+			s->doctor_status = *snap.obs.last_ok;
 	}
 	if (status != s->logged_status) {
 		s->logged_status = status;
@@ -351,6 +372,30 @@ bool mcam_audio_render(void *data, uint64_t *ts_out, struct obs_source_audio_mix
 }
 
 } // namespace
+
+namespace mcam {
+
+std::vector<DoctorPhone> doctor_phones()
+{
+	std::vector<DoctorPhone> out;
+	std::lock_guard<std::mutex> reg(g_sources_lock);
+	for (McamSource *s : g_sources) {
+		std::lock_guard<std::mutex> lk(s->lock);
+		DoctorPhone p;
+		p.configured = s->doctor_configured;
+		p.reachable = s->doctor_reachable;
+		p.live = s->doctor_status.live;
+		p.name = s->phone_name;
+		p.protocol = s->doctor_status.protocol;
+		p.width = s->doctor_status.width;
+		p.height = s->doctor_status.height;
+		p.fps = s->doctor_status.fps;
+		out.push_back(std::move(p));
+	}
+	return out;
+}
+
+} // namespace mcam
 
 void register_mcam_source()
 {
