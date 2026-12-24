@@ -1,6 +1,6 @@
 # ntj-obs-mcam
 
-An OBS Studio plugin for the phone camera app **ntj-mcam**. It adds one source, "NTJ MCam Phone". The source asks the phone which protocol it sends (WebRTC, SRT or NDI), shows the matching OBS source, and switches by itself when the operator changes the protocol on the phone.
+An OBS Studio plugin for the phone camera app **ntj-mcam**. The phone app is a separate app and is not public; this repository holds only the plugin. The NDI receiver and the NDI output (below) work without the app. The plugin adds one source for the app, "NTJ MCam Phone". The source asks the phone which protocol it sends (WebRTC, SRT or NDI), shows the matching OBS source, and switches by itself when the operator changes the protocol on the phone.
 
 It also does what the plugin DistroAV did, so DistroAV is not needed:
 
@@ -9,7 +9,13 @@ It also does what the plugin DistroAV did, so DistroAV is not needed:
 
 Both use the free **NDI 6 Runtime**, which you install once: <https://ndi.link/NDIRedistV6>. NDI® is a registered trademark of Vizrt NDI AB, <https://ndi.video/>. If you used DistroAV before, read "Move from DistroAV" below.
 
-The contract with the phone app is `docs/control-api.md` in the project **ntj-mcam** (`/home/GitProjects/ntj-mcam/docs/control-api.md`). This plugin follows it. Change both together.
+The plugin talks to the phone app over a small HTTP interface that belongs to the app (its description is not public). What the plugin sends and checks is described under "How it works".
+
+## Download
+
+Get the Windows installer from the [Releases](../../releases) page of this repository: `ntj-obs-mcam-<version>-windows-x64-installer.exe`, a zip for a portable OBS, and a SHA-256 file to check the download against. Needs OBS Studio 33 or later (64 bit). Install steps are under "Install on Windows".
+
+To build the installer yourself from a checkout, run `./build.sh` (see "Build and test"). Or let GitHub build it: Actions, "release", "Run workflow" (command line: `gh workflow run release.yml --ref <branch or tag>`). The workflow is manual only and has no automatic trigger. It runs the Linux tests and the Windows build and keeps the installer, the zip and the SHA-256 file as a downloadable artifact named `<plugin>-<version>-<commit>`. When it is started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also creates a draft release with the same files. A draft stays invisible until a maintainer publishes it.
 
 ## How it works
 
@@ -32,6 +38,9 @@ The contract with the phone app is `docs/control-api.md` in the project **ntj-mc
 ## Files
 
 ```
+LICENSE              GPL version 2 (the plugin is GPL-2.0-or-later)
+THIRD_PARTY_NOTICES.md
+.github/workflows/release.yml  manual build of the installer (see "Download")
 CMakeLists.txt
 src/decision.*       decision logic, no libobs
 src/http.*           HTTP client and response parser, no libobs
@@ -193,7 +202,7 @@ Tools, "NTJ Doctor" opens a window that tells in plain English what this PC and 
 - NDI out is full NDI only. Devices and programs that take only compressed NDI (NDI HX) cannot show it.
 - Full NDI needs a lot of network: about 113 Mbps at 1080p30, 137 Mbps at 1080p60, 75 Mbps at 720p30 and 103 Mbps at 720p60 for each receiver (measured with one receiver; other sizes in proportion). That means a network cable and gigabit ports and cables all the way to the receiver. Wi-Fi is too slow. "1280x720" in the output window saves network, not processor.
 - The sound of the NDI output follows OBS's own sound handling and is not held back to match the picture. A receiver that plays at once can hear it a little late. The window says so when it is 60 ms or more behind, and then restarting OBS clears it. The stream and the recording are not affected. In OBS's colour format BGRA the picture goes out as BGRX (alpha ignored), so empty parts of the program show black.
-- The phone's compressed NDI stops after 5 minutes in the phone app (see the README of ntj-mcam). The picture then stops while the phone still says it is live. The status line says that the picture has stopped.
+- The phone's compressed NDI stops after 5 minutes in the phone app (a limit of the phone app). The picture then stops while the phone still says it is live. The status line says that the picture has stopped.
 - NDI discovery needs PC and camera on the same network. NDI groups are not supported.
 - libobs does not allow a composite source to have the audio flag. The audio of the child reaches the mix, but this source has no fader or mute button of its own in the audio mixer. Use the volume of the scene item or the child, or hide the source. The sound of the phone's microphone comes with the video in every protocol and is turned on in the app (it is off at first, and the stream is silent until then).
 - A Browser Source gives no sign that the video plays. WebRTC counts as having a picture 1.5 seconds after the child is created.
@@ -207,4 +216,8 @@ Tools, "NTJ Doctor" opens a window that tells in plain English what this PC and 
 
 ## Licence
 
-The plugin links against libobs, which is GPL-2.0-or-later. A plugin that links libobs is therefore GPL-2.0-or-later as well when it is given to other people. Inside the company this has no effect. It matters only if the plugin leaves the company. Then the source code must be offered under the same licence, and the licences of the other parts have to fit (the static runtime of mingw-w64 has an exception for this use).
+GPL-2.0-or-later. The full text of version 2 is in [LICENSE](LICENSE). You may use, change and share the plugin under version 2 of the licence, or (at your option) any later version.
+
+The plugin links against libobs, which is GPL-2.0-or-later, so the plugin has the same licence. The Windows installer carries the same licence in its file information. Other parts and their licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+NDI® is a registered trademark of Vizrt NDI AB, <https://ndi.video/>. This plugin is not made, approved or supported by Vizrt NDI AB. The NDI runtime is not part of this repository or of the installer.

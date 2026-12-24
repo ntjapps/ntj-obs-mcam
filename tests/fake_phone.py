@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A fake phone for the plugin tests. Follows docs/control-api.md of ntj-mcam.
+"""A fake phone for the plugin tests. Follows the control API of the ntj-mcam phone app (a separate app, not public).
 
 Phone side:
   POST /api/receiver   needs Content-Type: application/json and {"srtPort": 1..65535}
