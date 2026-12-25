@@ -83,16 +83,42 @@ def finish_helper(helper, obs, label):
         fail("%s: the helper says that something is wrong" % label)
 
 
-def ask_to_end(obs):
-    if sys.platform == "win32":  # without /F it only asks the windows to close
-        subprocess.run(["taskkill", "/PID", str(obs.pid)], check=False)
-    else:
-        obs.send_signal(signal.SIGINT)
-
-
 def picture_of_the_screen(path):
     if sys.platform == "darwin":
         subprocess.run(["screencapture", "-x", str(path)], check=False, timeout=30)
+
+
+def start_obs(obs, sets, sink):
+    """macOS: through "open", as the Finder does. A program that a service starts directly gets the timers of a background
+    service, and then OBS loses pictures whatever the plugin does. "open" waits for the end of OBS."""
+    options = ["--multi", "--disable-updater", "--disable-missing-files-check"]
+    folder = None
+    if sys.platform == "win32":
+        options.append("--portable")
+        folder = obs.parent  # OBS for Windows finds its own files from there
+    if sys.platform != "darwin":
+        return subprocess.Popen([str(obs)] + options, cwd=folder, env=dict(os.environ, **sets), stdin=subprocess.DEVNULL,
+                                stdout=sink, stderr=subprocess.STDOUT)
+    command = ["/usr/bin/open", "-n", "-W", "--stdout", sink.name, "--stderr", sink.name]
+    for key, value in sets.items():
+        command += ["--env", "%s=%s" % (key, value)]
+    return subprocess.Popen(command + [str(obs.parents[2]), "--args"] + options)
+
+
+def signal_obs(process, obs, number):
+    if sys.platform == "win32" and number == signal.SIGINT:  # without /F it only asks the windows to close
+        subprocess.run(["taskkill", "/PID", str(process.pid)], check=False)
+        return
+    if sys.platform != "darwin":
+        process.send_signal(number)
+        return
+    # only the OBS of this trial: by the path of its program
+    subprocess.run(["/usr/bin/pkill", "-%d" % number, "-f", "^" + re.escape(str(obs))], check=False)
+
+
+def crash_reports():
+    folder = Path.home() / "Library" / "Logs" / "DiagnosticReports"
+    return set(folder.glob("OBS*")) if sys.platform == "darwin" and folder.is_dir() else set()
 
 
 def run_obs(args, name, version, label, script, program=None):
@@ -101,17 +127,13 @@ def run_obs(args, name, version, label, script, program=None):
     out.mkdir(parents=True, exist_ok=True)
     logs = args.config / "logs"
     before = set(logs.glob("*.txt")) if logs.is_dir() else set()
-    env = dict(os.environ)
+    env = {}
+    reports = crash_reports()
     if script:
         env.update(NTJ_TRY_DOCK=name + "-panel", NTJ_TRY_SCRIPT=str(script), NTJ_TRY_OUT=str(out))
-    command = [str(args.obs), "--multi", "--disable-updater", "--disable-missing-files-check"]
-    folder = None
-    if sys.platform == "win32":
-        command.append("--portable")
-        folder = args.obs.parent  # OBS for Windows finds its own files from there
     helper = start_helper(program, args, out) if program else None
     with open(out / "stdout.txt", "wb") as sink:
-        obs = subprocess.Popen(command, env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT)
+        obs = start_obs(args.obs, env, sink)
         if not script:
             if helper:
                 finish_helper(helper, obs, label)
@@ -119,14 +141,14 @@ def run_obs(args, name, version, label, script, program=None):
                 time.sleep(20)
             picture_of_the_screen(out / "screen.png")
             if obs.poll() is None:
-                ask_to_end(obs)
+                signal_obs(obs, args.obs, signal.SIGINT)
         try:
             code = obs.wait(TIME_LIMIT if script else 30)
         except subprocess.TimeoutExpired:
             code = None
             picture_of_the_screen(out / "screen-at-time-limit.png")
             fail("%s: OBS did not end within %d seconds" % (label, TIME_LIMIT if script else 30))
-            obs.kill()
+            signal_obs(obs, args.obs, getattr(signal, "SIGKILL", signal.SIGTERM))  # Windows ends a program with SIGTERM
             obs.wait()
     new = sorted(set(logs.glob("*.txt")) - before) if logs.is_dir() else []
     log = ""
@@ -158,6 +180,8 @@ def run_obs(args, name, version, label, script, program=None):
         fail(label + ": OBS's log has no end line")
     if "[%s] version %s loaded" % (name, version) not in log:
         fail("%s: the log does not say that %s %s was loaded" % (label, name, version))
+    if crash_reports() - reports:  # "open" does not hand on the exit code of OBS
+        fail(label + ": macOS wrote a crash report for OBS")
     crashes = args.config / "crashes"
     if crashes.is_dir() and any(crashes.iterdir()):
         fail(label + ": OBS wrote a crash file")
