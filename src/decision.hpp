@@ -33,6 +33,10 @@ int64_t now_ms();
 
 enum class Protocol { WebRtc, Srt, Ndi };
 
+// What OBS does with the phone's picture, told to the phone. In the order of their weight.
+enum class Tally { Off, Preview, Program };
+const char *tally_code(Tally t); // as the phone expects it
+
 // What the phone said, field by field, before any checking. The libobs layer
 // fills this from the JSON; validate_status() checks it.
 struct RawValue {
@@ -121,6 +125,7 @@ struct ChildSpec {
 struct Settings {
 	std::string address;
 	int srt_port = kDefaultSrtPort;
+	Tally tally = Tally::Off; // changes nothing on this PC, only what the phone is told
 };
 
 // Which OBS source types exist in this OBS.

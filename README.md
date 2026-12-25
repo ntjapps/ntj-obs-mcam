@@ -127,14 +127,16 @@ For somebody who looks after many PCs: `/S` after the installer's name installs 
 
 1. Put the phone and the PC on the same network and open the app on the phone.
 2. In OBS, add a source: **"NTJ MCam Phone"**.
-3. Type the **Phone address**. The app shows it at the top left, for example `Cam 1 (192.168.1.24:8080)`. Type only the part in brackets.
-4. Leave the **SRT port on this PC** at 9999.
+3. Type the **Phone address (port 8080)**. The app shows it at the top left, for example `Cam 1 (192.168.1.24:8080)`. `192.168.1.24` is enough: the plugin adds port 8080 by itself.
+4. Leave the **SRT port on this PC (for SRT only)** at 9999. WebRTC and NDI do not use it.
 5. On the phone, pick the protocol and press "Go live". With NDI, the app sends full NDI unless you turn "Full NDI" off in it. Full NDI needs a lot of network, see [Network](#network).
 6. Press **"Refresh status"** and read the status line. It should say something like "Cam 1: SRT, 1280 x 720, 120 ms", "Cam 1: WebRTC, 1280 x 720" or "Cam 1: NDI, 1280 x 720". The 120 ms is the SRT delay that is set on the phone.
 
 You can change the protocol on the phone while it is live. The old picture stays until the new one is there, for at most 5 seconds. From SRT to SRT, for example after a change of the delay, there is a short gap.
 
 **Sound.** The phone's microphone comes with the picture in every protocol. You turn it on in the app: it is off at first, and the stream is silent until then.
+
+**ON AIR and PREVIEW on the phone.** With every protocol the plugin tells the phone what OBS does with it: ON AIR while the source is visible in the program, PREVIEW while it is visible in the scene that Studio Mode has in its preview. Without Studio Mode there is no PREVIEW. The phone needs a version of the app that knows this (after build 2); older ones show it with NDI only. When OBS closes or the network fails, the phone turns it off after about 5 seconds. Not tried with a real phone yet.
 
 **Several phones.** Add one source for each phone. Give each phone a name in the app (sending settings, "Name of this camera"), then press **"Name this source after the phone"** in OBS. The source list then shows "Cam 1", "Cam 2" and so on. If more than one phone sends SRT, give each source its own SRT port, for example 9999, 10000 and 10001.
 
@@ -189,8 +191,8 @@ If DistroAV is installed as well, this plugin leaves the old "NDI Source" type t
 
 | Setting | Default | What it does and when to change it |
 |---|---|---|
-| Phone address | empty | The address that the app shows at the top left. An IP address or a name, with `:port` if the port is not 8080. A name is turned into an IPv4 address. An IPv6 address must be in square brackets. The hint on this field says where the app shows the address. |
-| SRT port on this PC | 9999 | The port where this PC waits for SRT. The plugin tells it to the phone. Change it if another program uses 9999, or when a second phone also sends SRT: every source needs its own port. Then allow the new port in the firewall as well (UDP). |
+| Phone address (port 8080) | empty | The address that the app shows at the top left. An IP address or a name, with `:port` if the port is not 8080. A name is turned into an IPv4 address. An IPv6 address must be in square brackets. The hint on this field says where the app shows the address. |
+| SRT port on this PC (for SRT only) | 9999 | The port where this PC waits for SRT. WebRTC and NDI do not use it. The plugin tells it to the phone. Change it if another program uses 9999, or when a second phone also sends SRT: every source needs its own port. Then allow the new port in the firewall as well (UDP). |
 | (status line) | | What happens now, with the name of the phone in front. It is read when the window opens. Every change of this text is also written to OBS's log. |
 | Refresh status | button | Reads the status line again. |
 | Name this source after the phone | button | Gives the source in OBS the name of the phone. |
@@ -362,7 +364,7 @@ First look at the text in the source's properties (press "Refresh status" for a 
 | Message | What to do |
 |---|---|
 | "Enter the phone address (the app shows it at the top left)" | No address is typed yet. Type the one from the app. The same text is in OBS's log, with the name of the source. |
-| "Phone address is not valid" | Type only the part in brackets, for example `192.168.1.24:8080`: no `http://`, no spaces inside, no phone name. |
+| "Phone address is not valid" | Type only the address, for example `192.168.1.24` or `192.168.1.24:8080`: no `http://`, no spaces inside, no phone name. |
 | "SRT port is not valid" | Use a number from 1 to 65535. |
 | "Cannot find the phone address" | You typed a name and the network does not know it. Type the IP address. |
 | "Phone not reachable" | Open the app on the phone. Check that both are on the same network and that the address is still the same. A guest Wi-Fi often keeps devices apart. |
@@ -495,7 +497,7 @@ The rest of this page is for developers.
 
 ## How it works
 
-- One thread per phone source sends `POST /api/receiver` to the phone once a second, with `{"srtPort": N}`. It uses a small HTTP client on plain sockets (timeouts of 1 s, 3 s in total per request, answers of at most 64 KB). This HTTP interface belongs to the app and its description is not public.
+- One thread per phone source sends `POST /api/receiver` to the phone once a second, with `{"srtPort": N, "tally": "off"}` (or `"preview"`, `"program"`), and at once when the tally changes. It uses a small HTTP client on plain sockets (timeouts of 1 s, 3 s in total per request, answers of at most 64 KB). This HTTP interface belongs to the app and its description is not public.
 - A new address or SRT port is asked at once, or as soon as a request that is still running has ended. What the old phone said is forgotten, for the picture and for the doctor.
 - The answer is untrusted. The plugin checks `app`, `api` and every field it uses (protocol, sizes 1 to 7680, latency 0 to 10000, NDI name). The typed address is checked too (letters, digits, dots and dashes, or an IPv6 address in brackets).
 - The phone only accepts an IP address in the `Host` header. A typed name is turned into an IPv4 address, and that address is used everywhere, also in the Browser Source URL.

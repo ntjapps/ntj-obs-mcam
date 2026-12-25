@@ -15,6 +15,7 @@ OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("ntj-obs-mcam", "en-US")
 
 void register_mcam_source();
+void mcam_frontend_event(enum obs_frontend_event event);
 
 namespace mcam {
 
@@ -67,6 +68,7 @@ bool g_event_callback = false;
 // The cameras stop together and with one limit before OBS removes its sources one by one.
 void on_frontend_event(enum obs_frontend_event event, void *)
 {
+	mcam_frontend_event(event);
 	if (event == OBS_FRONTEND_EVENT_EXIT)
 		ntj::ndi::stop_all_cameras();
 }

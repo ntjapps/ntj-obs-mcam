@@ -39,6 +39,7 @@ using mcam::now_ms;
 
 extern "C" {
 void fake_fire_event(int event); // tests/fake_frontend.cpp
+void fake_set_preview(obs_source_t *scene);
 size_t fake_event_callbacks(void);
 }
 
@@ -446,9 +447,10 @@ int main(int argc, char **argv)
 		obs_data_t *log = phone_log();
 		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
 		size_t n = obs_data_array_count(arr);
-		// Not more than one a second for as long as the source exists, however long the steps before this one took.
+		// Not more than one a second for as long as the source exists, however long the steps before this one took,
+		// and one more when the source went on air.
 		const int64_t ms = now_ms() - polling_since;
-		CHECK(n >= 4 && (int64_t)n <= ms / 1000 + 1, "%zu requests in %lld ms", n, (long long)ms);
+		CHECK(n >= 4 && (int64_t)n <= ms / 1000 + 2, "%zu requests in %lld ms", n, (long long)ms);
 		bool all_ok = n > 0;
 		std::vector<double> gaps;
 		double last = 0;
@@ -474,6 +476,69 @@ int main(int argc, char **argv)
 		CHECK(obs_data_array_count(ref) == 0, "the phone refused %zu requests", obs_data_array_count(ref));
 		obs_data_array_release(ref);
 		obs_data_release(log);
+	}
+
+	step("tally: the phone is told at once whether it is on air or in the preview");
+	{
+		auto told = [] {
+			obs_data_t *log = phone_log();
+			obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+			const size_t n = obs_data_array_count(arr);
+			obs_data_t *item = n ? obs_data_array_item(arr, n - 1) : nullptr;
+			std::string v = item ? obs_data_get_string(item, "tally") : "";
+			obs_data_release(item);
+			obs_data_array_release(arr);
+			obs_data_release(log);
+			return v;
+		};
+		auto becomes = [&](const char *want) { return wait_until([&] { return told() == want; }, 3000); };
+		CHECK(becomes("program"), "told '%s'", told().c_str());
+
+		obs_scene_t *scene = obs_scene_create_private("Next");
+		obs_source_t *scene_src = obs_scene_get_source(scene);
+		obs_sceneitem_t *item = obs_scene_add(scene, src);
+		fake_set_preview(scene_src);
+		fake_fire_event(OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED);
+		obs_source_inc_showing(scene_src); // what the preview does
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK(told() == "program", "in the program and in the preview: told '%s'", told().c_str());
+		obs_set_output_source(0, nullptr);
+		CHECK(becomes("preview"), "told '%s'", told().c_str());
+
+		// A recording or the multiview also shows the source; that is not PREVIEW.
+		obs_source_inc_showing(src);
+		obs_sceneitem_set_visible(item, false);
+		CHECK(becomes("off"), "hidden in the preview: told '%s'", told().c_str());
+		obs_sceneitem_set_visible(item, true);
+		CHECK(becomes("preview"), "told '%s'", told().c_str());
+		fake_set_preview(nullptr);
+		fake_fire_event(OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED);
+		CHECK(becomes("off"), "without Studio Mode: told '%s'", told().c_str());
+		obs_source_dec_showing(src);
+
+		// The same phone in a second source, typed without its port only when that is 8080: here with the same one.
+		obs_data_t *same = obs_data_create();
+		obs_data_set_string(same, "host", phone_addr.c_str());
+		obs_data_set_int(same, "srt_port", 9999);
+		obs_source_t *twin = obs_source_create("ntj_mcam_source", "Twin", same, nullptr);
+		obs_data_release(same);
+		obs_set_output_source(0, twin);
+		CHECK(becomes("program"), "told '%s'", told().c_str());
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		bool steady = true;
+		for (int i = 0; i < 25; i++) {
+			steady = steady && told() == "program";
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		CHECK(steady, "two sources with the same phone contradict each other");
+		obs_set_output_source(0, src);
+		obs_source_release(twin);
+		CHECK(wait_until([] { return alive("browser_source") == 1; }, 3000));
+
+		obs_source_dec_showing(scene_src);
+		obs_scene_release(scene);
+		CHECK(becomes("program"), "told '%s'", told().c_str());
+		CHECK(wait_until([&] { return status_of(src) == "Fake Phone: WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
 	}
 
 	step("switch to SRT: the Browser Source stays until the new picture is there");

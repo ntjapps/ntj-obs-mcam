@@ -349,6 +349,16 @@ static ChildSpec webrtc_child(const PhoneAddress &addr, const PhoneStatus &st)
 	return c;
 }
 
+const char *tally_code(Tally t)
+{
+	switch (t) {
+	case Tally::Program: return "program";
+	case Tally::Preview: return "preview";
+	case Tally::Off: break;
+	}
+	return "off";
+}
+
 static ChildSpec srt_child(int srt_port, const PhoneStatus &st)
 {
 	ChildSpec c;

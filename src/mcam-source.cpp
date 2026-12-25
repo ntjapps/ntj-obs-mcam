@@ -1,4 +1,5 @@
 #include <obs-module.h>
+#include <obs-frontend-api.h>
 #include <util/platform.h>
 
 #include <atomic>
@@ -52,11 +53,20 @@ struct McamSource {
 	std::atomic<int64_t> last_step_ms{0};
 	std::string logged_status;
 	int64_t ndi_dark_since_ms = 0; // the phone sends NDI, but its picture has not come yet
+
+	// Guarded by g_sources_lock: which phone, and what OBS does with this source.
+	std::string phone_key;
+	mcam::Tally tally = mcam::Tally::Off;
 };
 
 // Every source that exists, so that the doctor can ask each one. Costs nothing while the doctor is closed.
 std::mutex g_sources_lock;
 std::vector<McamSource *> g_sources;
+
+// The scene in the preview of Studio Mode, null without Studio Mode. OBS's window is asked on its own thread only
+// (mcam_frontend_event); the tick thread reads this.
+std::mutex g_preview_lock;
+obs_weak_source_t *g_preview_scene = nullptr;
 
 const char *text(const char *key, const char *fallback)
 {
@@ -241,9 +251,9 @@ obs_properties_t *mcam_properties(void *data)
 	auto *s = static_cast<McamSource *>(data);
 	obs_properties_t *props = obs_properties_create();
 
-	obs_property_t *host = obs_properties_add_text(props, kHost, text("Host", "Phone address"), OBS_TEXT_DEFAULT);
-	obs_property_set_long_description(host, text("Host.Hint", "The app on the phone shows it at the top left, for example 192.168.1.24:8080. An IP address or a name, with :port if it is not 8080. A name is turned into an IPv4 address."));
-	obs_properties_add_int(props, kSrtPort, text("SrtPort", "SRT port on this PC"), 1, 65535, 1);
+	obs_property_t *host = obs_properties_add_text(props, kHost, text("Host", "Phone address (port 8080)"), OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(host, text("Host.Hint", "The app on the phone shows it at the top left, for example 192.168.1.24. An IP address or a name. Port 8080 is added by itself; type :port only if it is another one. A name is turned into an IPv4 address."));
+	obs_properties_add_int(props, kSrtPort, text("SrtPort", "SRT port on this PC (for SRT only)"), 1, 65535, 1);
 
 	// The label of an info text is its description, so the status goes there.
 	std::string status = s ? current_status(s) : std::string();
@@ -278,6 +288,71 @@ std::string ndi_problem(McamSource *s, const mcam::Decision &d, int64_t now)
 	       "phone and this PC, or choose WebRTC or SRT on the phone.";
 }
 
+void set_preview_scene(obs_source_t *scene)
+{
+	obs_weak_source_t *fresh = scene ? obs_source_get_weak_source(scene) : nullptr;
+	obs_weak_source_t *old;
+	{
+		std::lock_guard<std::mutex> lk(g_preview_lock);
+		old = g_preview_scene;
+		g_preview_scene = fresh;
+	}
+	obs_weak_source_release(old);
+}
+
+bool in_preview_scene(obs_source_t *source)
+{
+	obs_source_t *scene;
+	{
+		std::lock_guard<std::mutex> lk(g_preview_lock);
+		scene = g_preview_scene ? obs_weak_source_get_source(g_preview_scene) : nullptr;
+	}
+	if (!scene)
+		return false;
+	struct Search {
+		obs_source_t *wanted;
+		bool found;
+	} search = {source, false};
+	// Visible items only, also inside groups and scenes in the scene.
+	obs_source_enum_active_tree(
+		scene,
+		[](obs_source_t *, obs_source_t *child, void *param) {
+			auto *s = static_cast<Search *>(param);
+			s->found = s->found || child == s->wanted;
+		},
+		&search);
+	obs_source_release(scene);
+	return search.found;
+}
+
+// "Showing" alone is not PREVIEW: the multiview, an open settings window and a recording of the source (NTJ ISO
+// recorder) show it too.
+mcam::Tally tally_of(obs_source_t *source)
+{
+	if (obs_source_active(source))
+		return mcam::Tally::Program;
+	return obs_source_showing(source) && in_preview_scene(source) ? mcam::Tally::Preview : mcam::Tally::Off;
+}
+
+// Two sources can show the same phone. Each tells it the highest of both, or the phone would hear "on air" and "off"
+// in turn.
+void update_tally(McamSource *s, const std::string &address)
+{
+	const mcam::Tally own = tally_of(s->self);
+	const auto parsed = mcam::parse_address(address);
+	mcam::Tally highest = own;
+	{
+		std::lock_guard<std::mutex> lk(g_sources_lock);
+		s->tally = own;
+		s->phone_key = parsed ? parsed->authority() : std::string();
+		for (const McamSource *o : g_sources) {
+			if (!s->phone_key.empty() && o->phone_key == s->phone_key)
+				highest = std::max(highest, o->tally);
+		}
+	}
+	s->poller->set_tally(highest);
+}
+
 void mcam_tick(void *data, float)
 {
 	auto *s = static_cast<McamSource *>(data);
@@ -287,6 +362,7 @@ void mcam_tick(void *data, float)
 	s->last_step_ms = now;
 
 	mcam::Snapshot snap = s->poller->snapshot();
+	update_tally(s, snap.settings.address);
 	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
 	std::string status = d.phone_name.empty() ? d.status : d.phone_name + ": " + d.status;
 	status += ndi_problem(s, d, now);
@@ -456,6 +532,29 @@ std::vector<DoctorPhone> doctor_phones()
 }
 
 } // namespace mcam
+
+// On OBS's user interface thread.
+void mcam_frontend_event(enum obs_frontend_event event)
+{
+	switch (event) {
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED:
+	case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+	case OBS_FRONTEND_EVENT_FINISHED_LOADING: {
+		obs_source_t *scene = obs_frontend_preview_program_mode_active() ? obs_frontend_get_current_preview_scene() : nullptr;
+		set_preview_scene(scene);
+		obs_source_release(scene);
+		break;
+	}
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+	case OBS_FRONTEND_EVENT_EXIT:
+		set_preview_scene(nullptr);
+		break;
+	default:
+		break;
+	}
+}
 
 void register_mcam_source()
 {

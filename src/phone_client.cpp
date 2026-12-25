@@ -9,7 +9,8 @@ FetchResult fetch_receiver(const Settings &settings, const PhoneAddress &address
 	FetchResult out;
 	out.failure = Failure::Unreachable;
 
-	std::string body = "{\"srtPort\":" + std::to_string(settings.srt_port) + "}";
+	std::string body = "{\"srtPort\":" + std::to_string(settings.srt_port) + ",\"tally\":\"" +
+			   tally_code(settings.tally) + "\"}";
 	HttpResult http = http_post(address.host, address.port, address.authority(), "/api/receiver",
 				    "application/json", body, HttpLimits(), stop);
 	if (!http.ok) {

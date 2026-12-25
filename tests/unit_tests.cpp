@@ -968,6 +968,50 @@ static void test_poller()
 		Snapshot fresh = p.snapshot();
 		CHECK(fresh.obs.last_ok && fresh.obs.last_ok->protocol == Protocol::Srt); // from 10.0.0.2
 	}
+	{ // a new tally is told at once and forgets nothing about the phone; new settings keep it
+		std::mutex m;
+		std::vector<Tally> told;
+		Poller p([&](const Settings &s, const PhoneAddress &, const std::atomic<bool> &) {
+			std::lock_guard<std::mutex> lk(m);
+			told.push_back(s.tally);
+			FetchResult r;
+			r.status = status_of(Protocol::WebRtc);
+			return r;
+		});
+		auto last = [&] {
+			std::lock_guard<std::mutex> lk(m);
+			return told.empty() ? Tally::Off : told.back();
+		};
+		p.set_settings(cfg("127.0.0.1"));
+		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+		bool prompt = false; // as above: one prompt try of a few is enough
+		Tally next = Tally::Program;
+		for (int attempt = 0; attempt < 5 && !prompt; attempt++) {
+			const auto t = clock::now();
+			p.set_tally(next);
+			CHECK(p.snapshot().obs.last_ok.has_value());
+			CHECK(eventually([&] { return last() == next; }));
+			prompt = clock::now() - t < std::chrono::milliseconds(500);
+			next = next == Tally::Program ? Tally::Preview : Tally::Program;
+		}
+		CHECK(prompt);
+		p.set_tally(Tally::Program);
+		CHECK(eventually([&] { return last() == Tally::Program; }));
+		size_t before;
+		{
+			std::lock_guard<std::mutex> lk(m);
+			before = told.size();
+		}
+		p.set_settings(cfg("127.0.0.2"));
+		CHECK(eventually([&] {
+			std::lock_guard<std::mutex> lk(m);
+			return told.size() > before;
+		}));
+		CHECK(last() == Tally::Program);
+		CHECK_STR(tally_code(Tally::Off), "off");
+		CHECK_STR(tally_code(Tally::Preview), "preview");
+		CHECK_STR(tally_code(Tally::Program), "program");
+	}
 	{ // stop ends the thread promptly when the fetch honours the flag
 		Poller p([](const Settings &, const PhoneAddress &, const std::atomic<bool> &stop) {
 			for (int i = 0; i < 1000 && !stop; i++)

@@ -26,6 +26,7 @@ static void run(std::shared_ptr<Poller::Impl> impl)
 	std::unique_lock<std::mutex> lk(impl->m);
 	while (!impl->stop.load()) {
 		Settings settings = impl->settings;
+		const Tally tally = settings.tally;
 		uint64_t gen = impl->generation;
 		auto addr = parse_address(settings.address);
 		if (!addr || settings.srt_port < 1 || settings.srt_port > 65535) {
@@ -70,7 +71,7 @@ static void run(std::shared_ptr<Poller::Impl> impl)
 		}
 
 		impl->cv.wait_until(lk, started + std::chrono::milliseconds(1000),
-				    [&] { return impl->stop.load() || impl->generation != gen; });
+				    [&] { return impl->stop.load() || impl->generation != gen || impl->settings.tally != tally; });
 	}
 	impl->finished = true;
 	impl->cv.notify_all();
@@ -94,10 +95,21 @@ void Poller::set_settings(const Settings &settings)
 	// OBS calls update for many reasons; the same values change nothing.
 	if (settings.address == impl_->settings.address && settings.srt_port == impl_->settings.srt_port)
 		return;
+	const Tally tally = impl_->settings.tally;
 	impl_->settings = settings;
+	impl_->settings.tally = tally;
 	impl_->obs = Observation();
 	impl_->last_error.clear();
 	impl_->generation++;
+	impl_->cv.notify_all();
+}
+
+void Poller::set_tally(Tally tally)
+{
+	std::lock_guard<std::mutex> lk(impl_->m);
+	if (tally == impl_->settings.tally)
+		return;
+	impl_->settings.tally = tally;
 	impl_->cv.notify_all();
 }
 

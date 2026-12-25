@@ -2,7 +2,7 @@
 """A fake phone for the plugin tests. Follows the control API of the ntj-mcam phone app (a separate app, not public).
 
 Phone side:
-  POST /api/receiver   needs Content-Type: application/json and {"srtPort": 1..65535}
+  POST /api/receiver   needs Content-Type: application/json and {"srtPort": 1..65535, "tally": "off"|"preview"|"program"}
   GET  /api/status     the same answer without registering a receiver
 Test side (not part of the contract):
   POST /__set          JSON; merges into the state, "mode" picks a behaviour
@@ -154,6 +154,7 @@ class Handler(BaseHTTPRequestHandler):
                 LOG["receiver"].append({
                     "t": time.monotonic() - T0,
                     "srtPort": port,
+                    "tally": json.loads(body).get("tally"),
                     "host": self.headers.get("Host"),
                     "contentType": ctype,
                 })
