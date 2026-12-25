@@ -37,7 +37,7 @@ The window is a private source, `ntj_doctor_window_<plugin>`, opened with `obs_f
 
 ## How a plugin adds its section
 
-1. Copy `src/doctor/` unchanged. Add to CMake the two static libraries as in this repository's `CMakeLists.txt`: `doctor_core` (everything without libobs) and `doctor_obs` (`collect.cpp`, `measure.cpp`, `doctor.cpp`; links libobs only). The plugin links `obs-frontend-api` too. For the Windows cross build that needs an import library for `obs-frontend-api.dll` and `obs-frontend-api.h` (see `docker/build-windows.sh`).
+1. Copy `src/doctor/` unchanged. Add to CMake the two static libraries as in this repository's `CMakeLists.txt`: `doctor_core` (everything without libobs) and `doctor_obs` (`collect.cpp`, `measure.cpp`, `doctor.cpp`; links libobs only). On macOS, `src/platform/doctor_sysinfo_mac.cpp` takes the place of `src/doctor/sysinfo.cpp`. The plugin links `obs-frontend-api` too. For the Windows cross build that needs an import library for `obs-frontend-api.dll` and `obs-frontend-api.h` (see `docker/build-windows.sh`).
 2. Write the section provider: a pure function that returns an `ntj::doctor::Section` from the plugin's own settings. Test it without libobs.
 3. In the module file:
 

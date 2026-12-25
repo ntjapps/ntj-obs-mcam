@@ -605,7 +605,7 @@ static void test_multicast()
 	mr.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
 	const bool usable = bind(fd, reinterpret_cast<sockaddr *>(&to), sizeof(to)) == 0 &&
 			    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) == 0 &&
-			    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mr.imr_interface, sizeof(mr.imr_interface)) == 0;
+			    setsockopt(own.fd, IPPROTO_IP, IP_MULTICAST_IF, &mr.imr_interface, sizeof(mr.imr_interface)) == 0;
 	if (!usable) {
 		std::printf("no multicast on the loopback here, that test is left out\n");
 		close(fd);
@@ -622,10 +622,18 @@ static void test_multicast()
 	const ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
 	CHECK(n > 0 && std::string(buf, static_cast<size_t>(n)) == mdns_query());
 	const std::string hello = whole("Cam", kIdA, 8080);
-	CHECK(eventually([&] { // not asked: only the shared port can hear it
-		sendto(fd, hello.data(), hello.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+	// Not asked, so only the shared port can hear it. Sent from an ordinary address, as a phone does: a socket that is bound to the
+	// group would give macOS the group as the sender.
+	CHECK(eventually([&] {
+		sendto(own.fd, hello.data(), hello.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
 		return d.find(kIdA).size() == 1;
 	}));
+	bool heard = false; // and the system gives it to every program on the port
+	while (!heard && poll(&p, 1, 1000) == 1) {
+		const ssize_t got = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+		heard = got > 0 && std::string(buf, static_cast<size_t>(got)) == hello;
+	}
+	CHECK(heard);
 	close(fd);
 }
 
