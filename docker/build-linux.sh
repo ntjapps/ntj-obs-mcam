@@ -31,6 +31,17 @@ timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_camera_test"
 timeout 120 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_camera_test" fake "$work/build/fake_ndi" distroav-first
 timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_output_test" "$work/build/fake_ndi"
 
+echo "== Send program by WHIP in a real libobs, against a fake WHIP server, while OBS records"
+python3 -I /src/tests/fake_whip.py --port 18090 &
+whip_pid=$!
+trap 'kill $whip_pid 2>/dev/null || true' EXIT
+sleep 1
+timeout 400 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/whip_output_test" 18090 \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-x264.so /usr/share/obs/obs-plugins/obs-x264 \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so /usr/share/obs/obs-plugins/obs-ffmpeg \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux
+kill $whip_pid
+
 echo "== integration test against the fake phone, in a real libobs"
 port=18080
 python3 -I /src/tests/fake_phone.py --port "$port" > "$work/phone.log" 2>&1 &

@@ -237,6 +237,12 @@ if(NTJ_BUILD_HEADLESS_TEST)
   target_sources(ndi_camera_test PRIVATE src/ndi/camera.cpp) # the test plays the output
   target_sources(ndi_output_test PRIVATE src/ndi/output.cpp)
 
+  # "Send program by WHIP" in a real libobs, against tests/fake_whip.py, with a stand-in for OBS's WHIP output or the real one.
+  add_executable(whip_output_test tests/whip_output_test.cpp src/whip/output.cpp)
+  target_compile_options(whip_output_test PRIVATE -Wall -Wextra)
+  target_include_directories(whip_output_test PRIVATE $<TARGET_PROPERTY:OBS::obs-frontend-api,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_link_libraries(whip_output_test PRIVATE mcam_core whip_core obs_core fake_frontend ${X11_LIBRARY})
+
   add_executable(doctor_headless_test tests/doctor_headless_test.cpp)
   target_compile_options(doctor_headless_test PRIVATE -Wall -Wextra)
   target_link_libraries(doctor_headless_test PRIVATE doctor_obs doctor_core obs_core fake_frontend ${X11_LIBRARY})
