@@ -195,11 +195,12 @@ if(NTJ_BUILD_PLUGIN)
     src/status_json.cpp
     src/ndi/camera.cpp
     src/ndi/output.cpp
+    src/netpicture/source.cpp
     src/whip/output.cpp)
   set_target_properties(ntj-obs-mcam PROPERTIES PREFIX "")
   target_include_directories(ntj-obs-mcam PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_compile_options(ntj-obs-mcam PRIVATE -Wall -Wextra)
-  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs ndi_core whip_core obs_for_plugin)
+  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs ndi_core whip_core net_picture_core obs_for_plugin)
 
   if(WIN32)
     target_link_options(ntj-obs-mcam PRIVATE
@@ -260,6 +261,11 @@ if(NTJ_BUILD_HEADLESS_TEST)
   target_compile_options(whip_output_test PRIVATE -Wall -Wextra)
   target_include_directories(whip_output_test PRIVATE $<TARGET_PROPERTY:OBS::obs-frontend-api,INTERFACE_INCLUDE_DIRECTORIES>)
   target_link_libraries(whip_output_test PRIVATE mcam_core whip_core obs_core fake_frontend ${X11_LIBRARY})
+
+  # The network picture: the built plugin in a real libobs, against a sender written for the test.
+  add_executable(net_picture_headless_test tests/net_picture_headless_test.cpp)
+  target_compile_options(net_picture_headless_test PRIVATE -Wall -Wextra)
+  target_link_libraries(net_picture_headless_test PRIVATE net_picture_core obs_core fake_frontend ${X11_LIBRARY})
 
   add_executable(doctor_headless_test tests/doctor_headless_test.cpp)
   target_compile_options(doctor_headless_test PRIVATE -Wall -Wextra)

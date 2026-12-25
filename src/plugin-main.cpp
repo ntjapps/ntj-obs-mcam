@@ -9,6 +9,7 @@
 #include "ndi/camera.hpp"
 #include "ndi/output.hpp"
 #include "ndi/runtime.hpp"
+#include "netpicture/source.hpp"
 #include "version.hpp"
 #include "whip/output.hpp"
 
@@ -82,13 +83,14 @@ MODULE_EXPORT const char *obs_module_name(void)
 MODULE_EXPORT const char *obs_module_description(void)
 {
 	return "Shows the phone camera of ntj-mcam with the protocol the phone uses (WebRTC, SRT or NDI), receives other NDI "
-	       "cameras, and sends the picture of OBS over NDI.";
+	       "cameras, shows pictures with transparency from the network, and sends the picture of OBS over NDI.";
 }
 
 bool obs_module_load(void)
 {
 	register_mcam_source();
 	ntj::ndi::register_camera();
+	ntj::net::register_source();
 	// The module's config folder follows OBS's portable mode; the NDI output keeps its settings in it.
 	char *config = obs_module_config_path("");
 	ntj::ndi::register_output(config ? config : "");
