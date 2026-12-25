@@ -94,10 +94,23 @@ Failure failure_from_status(int status);
 // How long to wait after the n-th failure in a row (n from 1): it grows from 2 to 30 seconds.
 int retry_pause_ms(int failures);
 // True when trying again cannot help until the operator changes something. With https the plugin cannot ask for the
-// reason of a refusal, and it may be the token: it stops after three.
-bool gives_up(Failure f, bool https, int failures);
+// reason of a refusal, and it may be the token: it stops after three refusals in a row.
+bool gives_up(Failure f, bool https, int refusals_in_a_row);
 // After this long of sending, the next failure counts as the first one.
 constexpr int kSteadyMs = 10000;
+
+// The tries with one set of settings.
+class Tries {
+public:
+	// `accepted`: the server said yes in this try, `sent_ms`: how long pictures went out. True when it gives up. Settings
+	// that the server has accepted once are right, so an unexplained refusal after that is only waited for.
+	bool failed(Failure f, bool https, bool accepted, int64_t sent_ms);
+	int pause_ms() const { return retry_pause_ms(failures_); }
+
+private:
+	int failures_ = 0, refusals_ = 0; // in a row
+	bool accepted_ = false;
+};
 
 // ------------------------------------------------------------ the texts
 
@@ -122,7 +135,7 @@ struct StateInput {
 	Phase phase = Phase::Off;
 	Failure failure = Failure::None;
 	std::string detail; // what OBS says about it, in its own words; may be empty
-	int retry_in_s = 0;
+	int retry_in_s = 0; // 0 while Waiting: OBS still ends the connection, the pause has not begun
 	EncoderChoice choice = EncoderChoice::Card;
 	std::string encoder; // title
 	int width = 0, height = 0;

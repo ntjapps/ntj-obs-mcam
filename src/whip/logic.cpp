@@ -224,11 +224,19 @@ int retry_pause_ms(int failures)
 	return pauses[std::clamp(failures - 1, 0, last)];
 }
 
-bool gives_up(Failure f, bool https, int failures)
+bool gives_up(Failure f, bool https, int refusals_in_a_row)
 {
 	if (f == Failure::Unauthorized || f == Failure::Forbidden)
 		return true;
-	return f == Failure::Refused && https && failures >= 3;
+	return f == Failure::Refused && https && refusals_in_a_row >= 3;
+}
+
+bool Tries::failed(Failure f, bool https, bool accepted, int64_t sent_ms)
+{
+	accepted_ = accepted_ || accepted;
+	failures_ = sent_ms >= kSteadyMs ? 1 : failures_ + 1;
+	refusals_ = f == Failure::Refused && !accepted_ ? refusals_ + 1 : 0;
+	return gives_up(f, https, refusals_);
 }
 
 // ------------------------------------------------------------ the texts
@@ -334,7 +342,8 @@ StateText build_state_text(const StateInput &in)
 	case Phase::Stopped: {
 		std::string s = failure_text(in, in.failure);
 		if (in.phase == Phase::Waiting)
-			s += " It is tried again after " + std::to_string(in.retry_in_s) + " s.";
+			s += in.retry_in_s > 0 ? " It is tried again after " + std::to_string(in.retry_in_s) + " s."
+					       : " It is tried again in a moment.";
 		else
 			s += " It is not tried again until you change a setting, or turn it off and on.";
 		say(s, in.phase == Phase::Stopped || in.failure == Failure::NoEncoder ? Tone::Bad : Tone::Warning);

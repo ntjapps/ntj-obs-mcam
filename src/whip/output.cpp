@@ -41,6 +41,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "doctor/text.hpp"
@@ -68,7 +71,7 @@ constexpr int kNoPictureMs = 30000;   // and start again
 constexpr int kEndCaptureMs = 5000;   // how long OBS may take to let go of the encoder
 constexpr int kGraceMs = 300;         // OBS's own threads finish their last lines after "not active"
 constexpr int kVideoFreeMs = 9500;    // how long a profile change waits: a question to the server takes 8 s at most
-constexpr int kExitMs = 18000;        // one question to the server and one goodbye, 8 s each at most
+constexpr int kExitMs = 18000;        // a question and a goodbye, or two goodbyes after a lost connection, 8 s each at most
 constexpr int kTickMs = 250;
 
 int64_t now_ms()
@@ -243,7 +246,7 @@ Settings load_settings()
 {
 	Settings s;
 	const std::string file = settings_file();
-	obs_data_t *d = file.empty() ? nullptr : obs_data_create_from_json_file_safe(file.c_str(), "bak");
+	obs_data_t *d = file.empty() ? nullptr : obs_data_create_from_json_file(file.c_str());
 	if (!d)
 		return s;
 	s.start_with_obs = obs_data_get_bool(d, "start_with_obs");
@@ -268,7 +271,18 @@ void save_settings(const Settings &s)
 	obs_data_set_string(d, "token", s.token.c_str());
 	obs_data_set_int(d, "mbps", s.mbps);
 	obs_data_set_string(d, "encoder", s.encoder == EncoderChoice::X264 ? "x264" : "card");
-	if (!obs_data_save_json_safe(d, file.c_str(), "tmp", "bak"))
+#ifndef _WIN32
+	// The token is in it: nobody else on this PC may read it. OBS writes into the file that is there and keeps its rights.
+	const std::string part = file + ".tmp";
+	const int fd = open(part.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	if (fd >= 0) {
+		if (fchmod(fd, 0600) != 0)
+			blog(LOG_WARNING, "%s the rights of the settings file could not be set", kLog);
+		close(fd);
+	}
+#endif
+	// No backup file: a token that was replaced or deleted would stay in it.
+	if (!obs_data_save_json_safe(d, file.c_str(), "tmp", nullptr))
 		blog(LOG_WARNING, "%s the settings could not be saved", kLog);
 	obs_data_release(d);
 }
@@ -393,6 +407,7 @@ struct Connection {
 	obs_service_t *service = nullptr;
 	obs_encoder_t *encoder = nullptr;
 	obs_output_t *output = nullptr;
+	bool holds_video = false; // the running encoder does it, and VideoHold not any more
 
 	void watch(bool on)
 	{
@@ -428,6 +443,14 @@ struct Connection {
 		output = obs_output_create(kOutputId, "ntj whip output", nullptr, nullptr);
 		if (!service || !encoder || !output)
 			return false;
+		// As OBS does it for its stream: from I444 or RGB an encoder would make H.264 4:4:4, which receivers do not decode.
+		switch (video_output_get_format(obs_get_video())) {
+		case VIDEO_FORMAT_I420:
+		case VIDEO_FORMAT_NV12:
+		case VIDEO_FORMAT_I010:
+		case VIDEO_FORMAT_P010: break;
+		default: obs_encoder_set_preferred_video_format(encoder, VIDEO_FORMAT_NV12);
+		}
 		obs_encoder_set_video(encoder, obs_get_video());
 		obs_output_set_video_encoder(output, encoder);
 		obs_output_set_service(output, service);
@@ -459,6 +482,8 @@ struct Connection {
 				while (obs_output_active(output) && now_ms() < until)
 					std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				video_free();
+			} else if (holds_video) {
+				video_free(); // OBS stopped it by itself; the goodbye below can take long
 			}
 			if (was_started())
 				std::this_thread::sleep_for(std::chrono::milliseconds(kGraceMs));
@@ -512,7 +537,8 @@ std::string obs_words(const std::string &s)
 struct Result {
 	Failure failure = Failure::None;
 	std::string detail;
-	int64_t sent_ms = 0; // how long pictures went out
+	bool accepted = false; // the server said yes
+	int64_t sent_ms = 0;   // how long pictures went out
 };
 
 Result connect_and_send(const Settings &cfg)
@@ -572,6 +598,16 @@ Result connect_and_send(const Settings &cfg)
 		std::lock_guard<std::mutex> lk(sig.mx);
 		return sig.stopped;
 	};
+	// Says so first: the goodbye to a server that is gone takes up to 16 seconds.
+	auto end_after_failure = [&] {
+		report([&](Shown &s) {
+			s = Shown();
+			s.phase = Phase::Waiting;
+			s.failure = res.failure;
+			s.detail = res.detail;
+		});
+		c->end();
+	};
 	auto why = [&](Failure otherwise) {
 		int code;
 		std::string e;
@@ -580,10 +616,13 @@ Result connect_and_send(const Settings &cfg)
 			code = sig.code;
 			e = sig.error;
 		}
-		c->end();
-		if (code == OBS_OUTPUT_INVALID_STREAM && wanted())
-			return fail(ask_why(cfg, a), e);
-		return fail(code == OBS_OUTPUT_ENCODE_ERROR ? Failure::NoEncoder : otherwise, e);
+		if (code == OBS_OUTPUT_INVALID_STREAM) {
+			c->end();
+			return fail(wanted() ? ask_why(cfg, a) : Failure::Refused, e);
+		}
+		fail(code == OBS_OUTPUT_ENCODE_ERROR ? Failure::NoEncoder : otherwise, e);
+		end_after_failure();
+		return res;
 	};
 	{
 		std::unique_lock<std::mutex> lk(sig.mx);
@@ -592,7 +631,9 @@ Result connect_and_send(const Settings &cfg)
 			return why(Failure::NoAnswer);
 		}
 	}
+	c->holds_video = true;
 	hold.release(); // the running encoder holds OBS's video now
+	res.accepted = true;
 	report([](Shown &s) { s.phase = Phase::Accepted; });
 
 	const int64_t accepted_at = now_ms();
@@ -613,8 +654,9 @@ Result connect_and_send(const Settings &cfg)
 				rate_bytes = bytes;
 				blog(LOG_INFO, "%s sending, encoder %s, %d Mbps", kLog, kind.title.c_str(), cfg.mbps);
 			} else if (now - accepted_at > kNoPictureMs) {
-				c->end();
-				return fail(Failure::NoPicture);
+				fail(Failure::NoPicture);
+				end_after_failure();
+				return res;
 			} else if (now - accepted_at > kNothingPassesMs && shown_ms == 0) {
 				shown_ms = now;
 				report([](Shown &s) { s.nothing_passes = true; });
@@ -646,7 +688,7 @@ Result connect_and_send(const Settings &cfg)
 void worker_main()
 {
 	Global &g = G();
-	int failures = 0;
+	Tries tries;
 	uint64_t seen = 0;
 	for (;;) {
 		Settings cfg;
@@ -665,7 +707,7 @@ void worker_main()
 			g.stop_now = false;
 			cfg = g.cfg;
 			if (seen != g.version)
-				failures = 0;
+				tries = Tries();
 			seen = g.version;
 		}
 		if (!parse_address(cfg.address).ok || !obs_has_whip()) {
@@ -686,24 +728,27 @@ void worker_main()
 		}
 		if (!wanted() || r.failure == Failure::None)
 			continue; // switched off, changed, or a profile change: the top of the loop knows
-		failures = r.sent_ms >= kSteadyMs ? 1 : failures + 1;
-		const bool over = gives_up(r.failure, parse_address(cfg.address).https, failures);
-		const int pause = retry_pause_ms(failures);
+		const bool over = tries.failed(r.failure, parse_address(cfg.address).https, r.accepted, r.sent_ms);
+		const int pause = tries.pause_ms();
 		StateInput words; // the log gets the same sentence, which has neither the address nor the token
 		words.enabled = true;
+		words.https = parse_address(cfg.address).https;
 		words.phase = over ? Phase::Stopped : Phase::Waiting;
 		words.failure = r.failure;
 		words.choice = cfg.encoder;
 		words.retry_in_s = pause / 1000;
 		blog(LOG_WARNING, "%s %s%s%s", kLog, build_state_text(words).headline.c_str(), r.detail.empty() ? "" : " OBS says: ",
 		     r.detail.c_str());
-		report([&](Shown &s) {
+		// Under the lock, so that nothing changes between what is said and the waiting for a change.
+		std::unique_lock<std::mutex> lk(g.ctl);
+		if (!wanted())
+			continue;
+		show([&](Shown &s) {
 			s.phase = words.phase;
 			s.failure = r.failure;
 			s.detail = r.detail;
 			s.retry_s = words.retry_in_s;
 		});
-		std::unique_lock<std::mutex> lk(g.ctl);
 		auto changed = [&] { return g.closing || !g.cfg.enabled || g.paused || g.version != seen; };
 		if (!over) {
 			g.cv.wait_for(lk, std::chrono::milliseconds(pause), changed);
@@ -890,22 +935,47 @@ Settings typed_in(Window *w)
 }
 
 // The switches show what is used now (a hotkey may have changed it), the fields what was typed in this window.
+//
+// What is used now is written as OBS's default values, so the settings themselves hold only what the operator typed and has
+// not used yet. OBS compares the settings when the window is closed with X, and asks only when there is such a thing.
+//
+// With Cancel, with X and "Discard" and with "Defaults", OBS puts back the settings from when the window was opened and
+// calls window_update. That must not undo what was switched or used since then, also by the hotkey. The mark tells it
+// apart from an edit: it is a default value inside an object, and OBS copies objects without their default values.
 void write_settings_to(obs_data_t *d, Window *w)
 {
 	const Settings now = applied();
-	if (!w->pending) {
-		std::lock_guard<std::mutex> lk(w->mx);
-		w->typed = now;
-	}
-	const Settings s = typed_in(w);
 	w->enabled = now.enabled;
 	w->start_with_obs = now.start_with_obs;
-	obs_data_set_bool(d, "enabled", now.enabled);
-	obs_data_set_bool(d, "start_with_obs", now.start_with_obs);
-	obs_data_set_string(d, "address", s.address.c_str());
-	obs_data_set_string(d, "token", s.token.c_str());
-	obs_data_set_int(d, "mbps", s.mbps);
-	obs_data_set_int(d, "encoder", s.encoder == EncoderChoice::X264 ? 1 : 0);
+	obs_data_unset_user_value(d, "enabled");
+	obs_data_unset_user_value(d, "start_with_obs");
+	if (!w->pending) {
+		{
+			std::lock_guard<std::mutex> lk(w->mx);
+			w->typed = now;
+		}
+		for (const char *name : {"address", "token", "mbps", "encoder"})
+			obs_data_unset_user_value(d, name);
+	}
+	obs_data_set_default_bool(d, "enabled", now.enabled);
+	obs_data_set_default_bool(d, "start_with_obs", now.start_with_obs);
+	obs_data_set_default_string(d, "address", now.address.c_str());
+	obs_data_set_default_string(d, "token", now.token.c_str());
+	obs_data_set_default_int(d, "mbps", now.mbps);
+	obs_data_set_default_int(d, "encoder", now.encoder == EncoderChoice::X264 ? 1 : 0);
+	obs_data_t *mark = obs_data_create();
+	obs_data_set_default_bool(mark, "drawn", true);
+	obs_data_set_obj(d, "window", mark);
+	obs_data_release(mark);
+}
+
+// False when OBS has put old settings back, see above.
+bool is_edit(obs_data_t *settings)
+{
+	obs_data_t *mark = obs_data_get_obj(settings, "window");
+	const bool drawn = mark && obs_data_get_bool(mark, "drawn");
+	obs_data_release(mark);
+	return drawn;
 }
 
 void use_typed(const Settings &typed, bool enabled)
@@ -950,8 +1020,7 @@ void window_destroy(void *data)
 						       [&](const WindowRef &r) { return r.w == w; }),
 					g.windows.end());
 		}
-		// Closing with OK uses what was typed. With Cancel OBS first puts the old settings back, so nothing is pending. This
-		// may run on any thread.
+		// Closing with OK uses what was typed. With Cancel window_update has dropped it. This may run on any thread.
 		if (w->pending && !g.closing)
 			queue_ui(
 				[](void *p) {
@@ -975,6 +1044,11 @@ void window_update(void *data, obs_data_t *settings)
 		auto *w = static_cast<Window *>(data);
 		if (!w)
 			return;
+		if (!is_edit(settings)) {
+			w->pending = false;
+			write_settings_to(settings, w);
+			return;
+		}
 		Settings s;
 		s.enabled = obs_data_get_bool(settings, "enabled");
 		s.start_with_obs = obs_data_get_bool(settings, "start_with_obs");
@@ -1007,6 +1081,10 @@ bool use_clicked(obs_properties_t *, obs_property_t *, void *priv)
 		if (auto *w = static_cast<Window *>(priv)) {
 			w->pending = false;
 			use_typed(typed_in(w), applied().enabled);
+			if (obs_data_t *d = obs_source_get_settings(w->source)) {
+				write_settings_to(d, w);
+				obs_data_release(d);
+			}
 		}
 	} catch (...) {
 	}
@@ -1041,7 +1119,8 @@ obs_properties_t *window_properties(void *data)
 		obs_properties_add_button2(props, "use", "Use these settings", use_clicked, w);
 		add_info(props, "use_help",
 			 "Address, token, bit rate and encoder are used when you press \"Use these settings\", switch sending on, or "
-			 "close this window with OK. While it is sending, that interrupts the picture for a moment.");
+			 "close this window with OK. While it is sending, that interrupts the picture for a moment. Cancel drops only what "
+			 "is not used yet.");
 		add_info(props, "about",
 			 "The picture goes out without sound, next to OBS's stream and recording. While it is sending, OBS keeps its "
 			 "video settings locked, as during a stream.");
@@ -1111,12 +1190,29 @@ void pause(bool on)
 		g.cv.wait_for(lk, std::chrono::milliseconds(kVideoFreeMs), [&] { return !g.video_held; });
 }
 
+// OBS does not say PROFILE_CHANGING when a profile is made, copied or renamed. It then tried to reset its video while our
+// encoder held it, and would go on with the size of the old profile. So let go now, and ask OBS to do it again.
+void profile_changed()
+{
+	Global &g = G();
+	bool missed;
+	{
+		std::lock_guard<std::mutex> lk(g.ctl);
+		missed = !g.paused && g.cfg.enabled && !g.closing;
+	}
+	if (missed) {
+		pause(true);
+		obs_frontend_reset_video();
+	}
+	pause(false);
+}
+
 void event_cb(enum obs_frontend_event event, void *)
 {
 	try {
 		switch (event) {
 		case OBS_FRONTEND_EVENT_PROFILE_CHANGING: pause(true); break;
-		case OBS_FRONTEND_EVENT_PROFILE_CHANGED: pause(false); break;
+		case OBS_FRONTEND_EVENT_PROFILE_CHANGED: profile_changed(); break;
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING: {
 			Settings s = applied();
 			if (s.start_with_obs && !s.enabled) {
