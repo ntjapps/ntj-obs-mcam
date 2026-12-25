@@ -3,7 +3,7 @@
 #   /src   the project (read only)
 #   /out   result
 # Builds with -Wall -Wextra -Werror, runs the unit tests, then runs the plugin
-# in a real libobs against the fake phone, and the doctor.
+# in a real libobs against the fake phone, and the doctor, and makes the packages.
 set -euo pipefail
 
 work=$(mktemp -d /tmp/ntj-linux.XXXXXX)
@@ -21,6 +21,7 @@ cmake --install "$work/build" --strip
 echo "== unit tests"
 timeout 120 "$work/build/unit_tests"
 timeout 120 "$work/build/doctor_unit_tests"
+timeout 120 "$work/build/platform_test"
 timeout 120 "$work/build/ndi_clock_test"
 timeout 120 "$work/build/ndi_output_logic_test"
 timeout 120 "$work/build/ndi_runtime_test" "$work/build/fake_ndi" "$work/build/fake_ndi_v5"
@@ -63,4 +64,7 @@ for scenario in tie newer; do
     /usr/lib/x86_64-linux-gnu/obs-plugins/obs-x264.so \
     /usr/share/obs/obs-plugins/obs-x264
 done
+
+echo "== packages"
+bash /src/packaging/linux/package.sh /out/linux "" /out
 rm -rf "$work"

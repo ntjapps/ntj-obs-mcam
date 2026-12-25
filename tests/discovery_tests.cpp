@@ -516,12 +516,20 @@ static void test_limits_and_adapters()
 	DiscoveryOptions o = quick(net);
 	o.max_phones = 3;
 	std::atomic<int> state{0};
+	// A second address of this computer. All of 127.* is there on Linux; macOS has only the first, so it takes that of a network.
+	std::string second = "127.0.0.2";
+#ifdef __APPLE__
+	const std::vector<std::string> networks = local_adapters();
+	CHECK(!networks.empty()); // this test needs a computer with a network
+	if (!networks.empty())
+		second = networks[0];
+#endif
 	o.adapters = [&]() -> std::vector<std::string> {
 		if (state == 0)
 			return {};
 		if (state == 1)
 			return {"192.0.2.77", "nonsense", "127.0.0.1", "127.0.0.1"}; // two that cannot be used
-		return {"127.0.0.2"};
+		return {second};
 	};
 	std::vector<std::string> many;
 	for (int i = 0; i < 10; i++)
@@ -538,7 +546,7 @@ static void test_limits_and_adapters()
 	state = 2; // and is replaced by another one
 	CHECK(eventually([&] {
 		std::lock_guard<std::mutex> lk(net.m);
-		return net.asker.sin_addr.s_addr == inet_addr("127.0.0.2");
+		return net.asker.sin_addr.s_addr == inet_addr(second.c_str());
 	}));
 	{ // a network that takes no questions: the port is closed
 		DiscoveryOptions closed = quick(net);

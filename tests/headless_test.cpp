@@ -966,7 +966,8 @@ int main(int argc, char **argv)
 	const char *ndi_phone = "FAKE-PHONE (NTJ MCam)";
 	phone("{\"protocol\":\"ndi\",\"ndi\":{\"source\":\"FAKE-PHONE (NTJ MCam)\"}}");
 	CHECK(wait_until([&] {
-		      return status_of(src) == "Fake Phone: NDI needs the free NDI 6 Runtime. Download: https://ndi.link/NDIRedistV6, then restart OBS.";
+		      return status_of(src) == "Fake Phone: NDI needs the free NDI 6 Runtime. On Linux it is part of the free NDI SDK for Linux; the README of this plugin says how to "
+				"install it. Download: https://ndi.video/for-developers/ndi-sdk/, then restart OBS.";
 	      }, 3000), "status '%s'", status_of(src).c_str());
 	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
 
@@ -978,7 +979,7 @@ int main(int argc, char **argv)
 	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
 
 	step("the phone answers, but its NDI picture does not come");
-	CHECK(wait_until([&] { return status_of(src).find("No picture comes. Allow OBS in the Windows firewall") != std::string::npos; }, 8000),
+	CHECK(wait_until([&] { return status_of(src).find("No picture comes. Allow OBS in the firewall of this computer") != std::string::npos; }, 8000),
 	      "status '%s'", status_of(src).c_str());
 	{
 		g_peak = 0;

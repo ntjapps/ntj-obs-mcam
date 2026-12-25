@@ -495,6 +495,13 @@ static void test_decide()
 		CHECK_STR(d.status, "Media Source is not available");
 		CHECK(!d.child);
 	}
+	{ // macOS does not let OBS use the local network
+		Observation o;
+		o.last_failure = Failure::NotAllowed;
+		Decision d = decide(cfg(), o, t0, all);
+		CHECK_STR(d.status, "Phone not reachable (allow OBS in System Settings, Privacy & Security, Local Network)");
+		CHECK(!d.child);
+	}
 	{ // gone after 5 seconds without an answer, not before
 		Observation o = seen(status_of(Protocol::WebRtc), t0);
 		o.last_failure = Failure::Unreachable;
@@ -737,11 +744,21 @@ struct TestServer {
 	}
 };
 
+#ifdef __APPLE__
+constexpr int kNoSignal = 0; // there it is an option of the socket
+#else
+constexpr int kNoSignal = MSG_NOSIGNAL;
+#endif
+
 static void send_all(int c, const std::string &s)
 {
+#ifdef __APPLE__
+	const int on = 1;
+	setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
 	size_t off = 0;
 	while (off < s.size()) {
-		ssize_t n = send(c, s.data() + off, s.size() - off, MSG_NOSIGNAL);
+		ssize_t n = send(c, s.data() + off, s.size() - off, kNoSignal);
 		if (n <= 0)
 			return;
 		off += static_cast<size_t>(n);
@@ -892,6 +909,11 @@ static void test_http_client()
 		CHECK(!r.ok);
 		CHECK_STR(r.error, "stopped");
 		CHECK(secs < 0.3);
+	}
+	{ // the phone goes while the request is being sent: an error, and no signal that would end OBS
+		TestServer srv([](int) {});
+		HttpResult r = http_post("127.0.0.1", srv.port, "127.0.0.1", "/", "application/json", std::string(30000000, 'x'), lim, never);
+		CHECK(!r.ok && !r.no_route);
 	}
 	{ // nothing listens on the port
 		int probe = socket(AF_INET, SOCK_STREAM, 0);
@@ -1250,51 +1272,51 @@ static void test_doctor_full_ndi()
 	const DoctorPhone srt = phone_for_doctor(Protocol::Srt, 1920, 1080, 30);
 
 	// the measured figures of full NDI for the phone's size and rate
-	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 30)}, "0.1.0").network_down_kbps == 75000);
-	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 0)}, "0.1.0").network_down_kbps == 75000);
-	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1080, 1920, 30)}, "0.1.0").network_down_kbps == 113000);
-	ntj::doctor::Section s = build_doctor_section({phone_for_doctor(Protocol::Ndi, 1920, 1080, 60)}, "0.1.0");
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 30)}, "0.1.2").network_down_kbps == 75000);
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 0)}, "0.1.2").network_down_kbps == 75000);
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1080, 1920, 30)}, "0.1.2").network_down_kbps == 113000);
+	ntj::doctor::Section s = build_doctor_section({phone_for_doctor(Protocol::Ndi, 1920, 1080, 60)}, "0.1.2");
 	CHECK(s.network_down_kbps == 137000);
 	CHECK(has(all_notes(s), "30 is enough for most shows and takes about half the processor time."));
 
 	// receiving costs the processor the same, whatever the kind of video
 	ntj::doctor::Context ctx;
 	ctx.cores = 4;
-	const double ndi_cpu = ntj::doctor::impact_of(build_doctor_section({ndi}, "0.1.0"), ctx).cpu_percent;
+	const double ndi_cpu = ntj::doctor::impact_of(build_doctor_section({ndi}, "0.1.2"), ctx).cpu_percent;
 	CHECK(ndi_cpu > 0);
-	CHECK(ndi_cpu == ntj::doctor::impact_of(build_doctor_section({srt}, "0.1.0"), ctx).cpu_percent);
+	CHECK(ndi_cpu == ntj::doctor::impact_of(build_doctor_section({srt}, "0.1.2"), ctx).cpu_percent);
 
 	// a phone that is off now and was on NDI is planned as full NDI too
 	DoctorPhone off = ndi;
 	off.reachable = false;
-	s = build_doctor_section({off}, "0.1.0");
+	s = build_doctor_section({off}, "0.1.2");
 	CHECK(s.network_down_kbps == 113000);
 	CHECK(has(all_notes(s), "counted as full NDI"));
 	DoctorNdi missing;
 	missing.runtime = NdiRuntime::Missing;
-	CHECK(has(warnings(build_doctor_section({off}, "0.1.0", missing)), "NDI 6 Runtime is not installed"));
+	CHECK(has(warnings(build_doctor_section({off}, "0.1.2", missing)), "NDI 6 Runtime is not installed"));
 
 	// four phones fit on a gigabit port, and full NDI alone does not set off the Wi-Fi warning of WebRTC and SRT
-	s = build_doctor_section({ndi, ndi, ndi, ndi}, "0.1.0");
+	s = build_doctor_section({ndi, ndi, ndi, ndi}, "0.1.2");
 	CHECK(s.network_down_kbps == 452000);
 	CHECK(warnings(s).empty());
 	CHECK(s.notes.size() == 1 && arrives_whole(s));
 
 	// above 700 Mbps the gigabit port is too small: from the seventh phone at 1080p30
 	std::vector<DoctorPhone> many(6, ndi);
-	CHECK(warnings(build_doctor_section(many, "0.1.0")).empty());
+	CHECK(warnings(build_doctor_section(many, "0.1.2")).empty());
 	many.push_back(ndi);
-	s = build_doctor_section(many, "0.1.0");
+	s = build_doctor_section(many, "0.1.2");
 	CHECK(s.network_down_kbps == 791000);
 	CHECK(has(warnings(s), "The phones send about 791 Mbps together. Plan with at most about 700 Mbps on a gigabit port"));
 	CHECK(arrives_whole(s));
 
 	// mixed: the total has both, the Wi-Fi warning counts WebRTC and SRT only
-	s = build_doctor_section({ndi, srt, srt}, "0.1.0");
+	s = build_doctor_section({ndi, srt, srt}, "0.1.2");
 	CHECK(s.network_down_kbps == 133000);
 	CHECK(warnings(s).empty());
 	CHECK(has(all_notes(s), "WebRTC and SRT from a phone") && has(all_notes(s), "counted as full NDI"));
-	s = build_doctor_section({ndi, srt, srt, srt}, "0.1.0");
+	s = build_doctor_section({ndi, srt, srt, srt}, "0.1.2");
 	CHECK(s.network_down_kbps == 143000);
 	CHECK(has(warnings(s), "The phones on WebRTC and SRT send about 30 Mbps together."));
 	CHECK(arrives_whole(s));
@@ -1310,21 +1332,21 @@ static void test_doctor_section()
 	CHECK(phone_bitrate_kbps(7680, 4320, 240) <= 20000);
 
 	// no source at all, and a source without an address
-	ntj::doctor::Section s = build_doctor_section({}, "0.1.0");
+	ntj::doctor::Section s = build_doctor_section({}, "0.1.2");
 	CHECK_STR(s.plugin, "mcam");
-	CHECK_STR(s.plugin_version, "0.1.0");
+	CHECK_STR(s.plugin_version, "0.1.2");
 	CHECK_EQ(s.contract, ntj::doctor::kContract);
 	CHECK_STR(s.state, "There is no phone source in OBS.");
 	CHECK(s.workloads.empty() && s.network_down_kbps == 0);
 	DoctorPhone unset;
-	s = build_doctor_section({unset}, "0.1.0");
+	s = build_doctor_section({unset}, "0.1.2");
 	CHECK_STR(s.state, "No phone source has an address yet.");
 	CHECK(s.workloads.empty());
 
 	// a phone that cannot be reached is still counted, as planned load with its last known picture
 	DoctorPhone gone = phone_for_doctor(Protocol::Srt, 1920, 1080, 30);
 	gone.reachable = false;
-	s = build_doctor_section({gone}, "0.1.0");
+	s = build_doctor_section({gone}, "0.1.2");
 	CHECK_STR(s.state, "No phone can be reached.");
 	CHECK_EQ(s.workloads.size(), static_cast<size_t>(1));
 	CHECK(!s.workloads[0].active && s.workloads[0].width == 1920 && s.workloads[0].height == 1080);
@@ -1334,12 +1356,12 @@ static void test_doctor_section()
 	// with nothing known about it, 1280x720 at 30 is assumed and said
 	DoctorPhone unknown = gone;
 	unknown.width = unknown.height = unknown.fps = 0;
-	s = build_doctor_section({unknown}, "0.1.0");
+	s = build_doctor_section({unknown}, "0.1.2");
 	CHECK(s.workloads.size() == 1 && s.workloads[0].width == 1280 && s.workloads[0].height == 720 && s.workloads[0].fps == 30);
 	CHECK(has(all_notes(s), "1280x720 at 30 frames per second is assumed"));
 
 	// WebRTC and SRT: about 10 Mbps at 1080p30
-	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0");
+	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.2");
 	CHECK_STR(s.state, "1 phone reached, 1 live.");
 	CHECK_EQ(s.workloads.size(), static_cast<size_t>(1));
 	CHECK(s.workloads[0].kind == ntj::doctor::Kind::Receive && s.workloads[0].active);
@@ -1353,7 +1375,7 @@ static void test_doctor_section()
 
 	// NDI counts as full NDI, the app's default
 	DoctorPhone ndi = phone_for_doctor(Protocol::Ndi, 1920, 1080, 30, false);
-	s = build_doctor_section({ndi}, "0.1.0");
+	s = build_doctor_section({ndi}, "0.1.2");
 	CHECK_STR(s.state, "1 phone reached, 0 live.");
 	CHECK(!s.workloads[0].active);
 	CHECK(s.network_down_kbps == 113000);
@@ -1365,10 +1387,10 @@ static void test_doctor_section()
 
 	// an unknown frame rate is assumed and said; 60 frames per second gets advice
 	DoctorPhone nofps = phone_for_doctor(Protocol::WebRtc, 1280, 720, 0);
-	s = build_doctor_section({nofps}, "0.1.0");
+	s = build_doctor_section({nofps}, "0.1.2");
 	CHECK(s.workloads[0].fps == 30 && s.network_down_kbps == 6000);
 	CHECK(has(all_notes(s), "did not say its frame rate"));
-	s = build_doctor_section({phone_for_doctor(Protocol::WebRtc, 1920, 1080, 60)}, "0.1.0");
+	s = build_doctor_section({phone_for_doctor(Protocol::WebRtc, 1920, 1080, 60)}, "0.1.2");
 	CHECK(s.network_down_kbps == 15000);
 	CHECK(has(all_notes(s), "sends 60 frames per second"));
 
@@ -1377,7 +1399,7 @@ static void test_doctor_section()
 	DoctorPhone b = a, c = a;
 	b.name.clear();
 	std::vector<DoctorPhone> three = {a, b, c};
-	s = build_doctor_section(three, "0.1.0");
+	s = build_doctor_section(three, "0.1.2");
 	CHECK_STR(s.state, "3 phones reached, 3 live.");
 	CHECK_STR(s.workloads[1].label, "Phone 2 (SRT)");
 	CHECK(s.network_down_kbps == 30000);
@@ -1385,7 +1407,7 @@ static void test_doctor_section()
 	for (const auto &n : s.notes)
 		warned = warned || (n.level == ntj::doctor::Level::Warning && has(n.text, "30 Mbps"));
 	CHECK(warned);
-	s = build_doctor_section({a, a}, "0.1.0");
+	s = build_doctor_section({a, a}, "0.1.2");
 	for (const auto &n : s.notes)
 		CHECK(n.level != ntj::doctor::Level::Warning);
 
@@ -1394,10 +1416,10 @@ static void test_doctor_section()
 	// NDI: nothing is said while nobody uses it, even when the runtime is missing
 	DoctorNdi none;
 	none.runtime = NdiRuntime::Missing;
-	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0", none);
+	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.2", none);
 	CHECK(s.workloads.size() == 1 && !has(all_notes(s), "NDI"));
 	// a phone with NDI and no runtime is a warning
-	s = build_doctor_section({ndi}, "0.1.0", none);
+	s = build_doctor_section({ndi}, "0.1.2", none);
 	CHECK(has(all_notes(s), "the free NDI 6 Runtime is not installed"));
 	CHECK(s.notes.back().level == ntj::doctor::Level::Warning);
 	// cameras of the same size are one line; one that is not connected costs nothing
@@ -1413,7 +1435,7 @@ static void test_doctor_section()
 	small.height = 720;
 	away.connected = false;
 	many.cameras = {cam, small, cam, away};
-	s = build_doctor_section({}, "0.1.0", many);
+	s = build_doctor_section({}, "0.1.2", many);
 	CHECK_EQ(s.workloads.size(), static_cast<size_t>(2));
 	CHECK(s.workloads[0].count == 2 && s.workloads[0].width == 1920 && s.workloads[0].active);
 	CHECK(s.workloads[1].count == 1 && s.workloads[1].width == 1280);
@@ -1426,13 +1448,13 @@ static void test_doctor_section()
 	out.output_height = 1080;
 	out.output_fps = 30;
 	out.output_kbps = 113000;
-	s = build_doctor_section({}, "0.1.0", out);
+	s = build_doctor_section({}, "0.1.2", out);
 	CHECK(s.workloads.size() == 1 && s.workloads[0].kind == ntj::doctor::Kind::Send && !s.workloads[0].active);
 	CHECK(has(all_notes(s), "about 113 Mbps in your local network for each receiver"));
 	CHECK(has(all_notes(s), "Version 6.4 or later is best."));
 	CHECK(s.network_up_kbps == 0);
 	out.output_receivers = 1;
-	s = build_doctor_section({}, "0.1.0", out);
+	s = build_doctor_section({}, "0.1.2", out);
 	CHECK(s.workloads[0].active);
 	{ // nothing is cut or refused on the way to the doctor
 		ntj::doctor::ParseResult p = ntj::doctor::parse_section(ntj::doctor::section_to_json(s), "mcam");
@@ -1443,7 +1465,7 @@ static void test_doctor_section()
 	}
 
 	// what the doctor receives is what was built, and says nothing about an address
-	s = build_doctor_section(three, "0.1.0");
+	s = build_doctor_section(three, "0.1.2");
 	std::string json = ntj::doctor::section_to_json(s);
 	ntj::doctor::ParseResult r = ntj::doctor::parse_section(json, "mcam");
 	CHECK(r.ok && r.problems.empty());

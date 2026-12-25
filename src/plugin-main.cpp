@@ -103,13 +103,16 @@ bool obs_module_load(void)
 	};
 	ntj::doctor::register_provider(doctor);
 
-	blog(LOG_INFO, "[ntj-obs-mcam] version %s (own NDI, no DistroAV needed) loaded", NTJ_OBS_MCAM_VERSION);
+	blog(LOG_INFO, "[ntj-obs-mcam] version %s loaded", NTJ_OBS_MCAM_VERSION);
 	return true;
 }
 
 MODULE_EXPORT void obs_module_post_load(void)
 {
 	ntj::doctor::post_load();
+	// Which protocols this OBS can show; NDI is this plugin's own. Some packages of OBS for Linux have no Browser Source.
+	blog(LOG_INFO, "[ntj-obs-mcam] Browser Source (for WebRTC): %s, Media Source (for SRT): %s",
+	     obs_get_source_output_flags("browser_source") ? "yes" : "no", obs_get_source_output_flags("ffmpeg_source") ? "yes" : "no");
 	// Every plugin has registered its sources by now, and OBS has not loaded the scenes yet.
 	ntj::ndi::take_over_distroav_sources();
 	ntj::ndi::output_post_load();

@@ -78,7 +78,8 @@ struct PhoneStatus {
 
 // Unresolved: the typed name has no IPv4 address. Refused: HTTP answer other than 200 (403 for example).
 // OtherPhone: a phone was chosen from the list, and this is not the one.
-enum class Failure { None, Unreachable, Unresolved, Refused, NotMcam, WrongApi, Invalid, OtherPhone };
+// NotAllowed: no way to the phone on macOS, where that is also what a program gets that may not use the local network.
+enum class Failure { None, Unreachable, NotAllowed, Unresolved, Refused, NotMcam, WrongApi, Invalid, OtherPhone };
 
 struct ValidationResult {
 	Failure failure = Failure::None;

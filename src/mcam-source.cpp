@@ -22,6 +22,14 @@
 
 namespace {
 
+// What stands between OBS and the phone on this system.
+#ifdef _WIN32
+constexpr const char *kAllowNetwork = "Allow OBS in the Windows firewall for private networks";
+#elif defined(__APPLE__)
+constexpr const char *kAllowNetwork = "Allow OBS in System Settings under Privacy & Security, Local Network, and in the firewall there,";
+#else
+constexpr const char *kAllowNetwork = "Allow OBS in the firewall of this computer if it has one,";
+#endif
 constexpr const char *kSourceId = "ntj_mcam_source";
 constexpr const char *kPhone = "phone_id"; // "" when the address is typed
 constexpr const char *kSearch = "search";
@@ -472,8 +480,8 @@ std::string ndi_problem(McamSource *s, const mcam::Decision &d, int64_t now)
 		return std::string();
 	if (st.received > 0)
 		return ". The picture has stopped: " + st.text + " Look at the phone, its NDI may have reached its time limit.";
-	return ". No picture comes. Allow OBS in the Windows firewall for private networks and use the same network for the "
-	       "phone and this PC, or choose WebRTC or SRT on the phone.";
+	return std::string(". No picture comes. ") + kAllowNetwork +
+	       " and use the same network for the phone and this computer, or choose WebRTC or SRT on the phone.";
 }
 
 void set_preview_scene(obs_source_t *scene)

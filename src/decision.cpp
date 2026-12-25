@@ -436,6 +436,8 @@ static const char *failure_text(Failure f)
 		return "Phone sent invalid data";
 	case Failure::OtherPhone:
 		return "Another phone has this address now";
+	case Failure::NotAllowed:
+		return "Phone not reachable (allow OBS in System Settings, Privacy & Security, Local Network)";
 	case Failure::Unreachable:
 	case Failure::None:
 	default:

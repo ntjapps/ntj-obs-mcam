@@ -47,14 +47,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <sys/resource.h>
 #include <dlfcn.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 #endif
 
 #include "doctor/text.hpp"
 #include "output_logic.hpp"
+#include "platform/threads.hpp"
 #include "runtime.hpp"
 
 // util/threading.h is not usable with mingw; this one function is all that is needed from it.
@@ -85,15 +83,11 @@ int64_t now_ms()
 }
 
 // The sending thread works below normal priority, but never while it holds a lock that OBS's video thread takes. On
-// Linux a thread cannot raise itself again, so there it stays lowered (the build for Linux is only for tests).
+// Linux a thread cannot raise itself again, so there it keeps the normal one.
 void set_tx_priority(bool low)
 {
-#ifdef _WIN32
-	SetThreadPriority(GetCurrentThread(), low ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL);
-#else
-	if (low)
-		setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 5);
-#endif
+	if (platform::kPriorityComesBack)
+		platform::set_this_thread_low(low);
 }
 
 // ------------------------------------------------------------ threads with a limit on every wait

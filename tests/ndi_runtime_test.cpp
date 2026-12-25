@@ -1,6 +1,7 @@
 // Tests of the loader of the NDI Runtime (src/ndi/runtime.cpp) against the stand-in library of tests/fake_ndi.cpp.
 //
-//   ndi_runtime_test <folder of the stand-in runtime> [<folder of a stand-in built with FAKE_NDI_V5_ONLY>]
+//   ndi_runtime_test [<folder of the stand-in runtime> [<folder of a stand-in built with FAKE_NDI_V5_ONLY>]]
+// Without arguments it takes the two that were built with it.
 //
 // The stand-in is not linked: a test opens it by hand where it wants to read or set something, and every state of the
 // loader starts with the library unloaded, because the stand-in reads its settings from environment variables
@@ -24,6 +25,9 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -65,6 +69,17 @@ using Module = void *;
 Module module_open(const std::string &path) { return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL); }
 void module_close(Module m) { dlclose(m); }
 void *module_sym(Module m, const char *name) { return dlsym(m, name); }
+#ifdef __APPLE__
+bool is_mapped()
+{
+	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+		const char *name = _dyld_get_image_name(i);
+		if (name && std::string(name).find(NDILIB_LIBRARY_NAME) != std::string::npos)
+			return true;
+	}
+	return false;
+}
+#else
 bool is_mapped()
 {
 	std::ifstream maps("/proc/self/maps");
@@ -74,6 +89,7 @@ bool is_mapped()
 			return true;
 	return false;
 }
+#endif
 #endif
 
 // What the test may read or set in the stand-in.
@@ -141,7 +157,15 @@ void clean_state()
 	use_dir(g_dir);
 }
 
-const std::string kMissingText = std::string("NDI needs the free NDI 6 Runtime. Download: ") + kRuntimeUrl + ", then restart OBS.";
+const std::string kMissingText =
+#if defined(_WIN32)
+	"NDI needs the free NDI 6 Runtime. Download: https://ndi.link/NDIRedistV6, then restart OBS.";
+#elif defined(__APPLE__)
+	"NDI needs the free NDI 6 Runtime. Download: https://ndi.link/NDIRedistV6Apple, then restart OBS.";
+#else
+	"NDI needs the free NDI 6 Runtime. On Linux it is part of the free NDI SDK for Linux; the README of this plugin says how to "
+	"install it. Download: https://ndi.video/for-developers/ndi-sdk/, then restart OBS.";
+#endif
 
 // No folder or file name in a text for the user.
 void check_plain(const std::string &text, const std::string &folder)
@@ -150,6 +174,7 @@ void check_plain(const std::string &text, const std::string &folder)
 	CHECK(text.find(NDILIB_LIBRARY_NAME) == std::string::npos);
 	CHECK(text.find("dll") == std::string::npos);
 	CHECK(text.find(".so") == std::string::npos);
+	CHECK(text.find(".dylib") == std::string::npos);
 	CHECK(text.find("NDIlib") == std::string::npos);
 }
 
@@ -182,7 +207,7 @@ void test_missing_then_installed()
 	RuntimeInfo i = load_runtime();
 	CHECK(i.state == RuntimeState::Missing);
 	CHECK_STR(i.text, kMissingText);
-	CHECK_STR(i.text, "NDI needs the free NDI 6 Runtime. Download: https://ndi.link/NDIRedistV6, then restart OBS.");
+	CHECK(i.text.find(kRuntimeUrl) != std::string::npos);
 	check_plain(i.text.substr(0, i.text.find("Download")), g_dir);
 	CHECK(api() == nullptr);
 	CHECK(runtime_info().state == RuntimeState::Missing);
@@ -477,9 +502,13 @@ void test_trailing_slash()
 void test_system_library()
 {
 	clean_state();
-	// No variable: libndi.so.6 from the system. Not installed here normally; when it is, it must load.
+	// No variable: the library of the system. Not installed here normally; when it is, it must load.
 	set_env("NDI_RUNTIME_DIR_V6", nullptr);
-	void *probe = dlopen(NDILIB_LIBRARY_NAME, RTLD_NOW | RTLD_LOCAL);
+	void *probe = dlopen((std::string("/usr/local/lib/") + NDILIB_LIBRARY_NAME).c_str(), RTLD_NOW | RTLD_LOCAL);
+#ifndef __APPLE__
+	if (!probe)
+		probe = dlopen(NDILIB_LIBRARY_NAME, RTLD_NOW | RTLD_LOCAL);
+#endif
 	if (probe)
 		dlclose(probe);
 	RuntimeInfo i = load_runtime();
@@ -872,13 +901,8 @@ void test_stand_in_sender()
 
 int main(int argc, char **argv)
 {
-	if (argc < 2) {
-		std::printf("usage: ndi_runtime_test <folder of the stand-in runtime> [<folder of the version 5 stand-in>]\n");
-		return 2;
-	}
-	g_dir = argv[1];
-	if (argc > 2)
-		g_old_dir = argv[2];
+	g_dir = argc > 1 ? argv[1] : FAKE_NDI_DIR;
+	g_old_dir = argc > 2 ? argv[2] : argc > 1 ? "" : FAKE_NDI_V5_DIR;
 
 	test_not_tried();
 	test_missing_then_installed();

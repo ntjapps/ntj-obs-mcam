@@ -1,5 +1,5 @@
 ; Windows installer (NSIS). Built by docker/build-windows.sh:
-;   makensis -DVERSION=0.1.0 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> windows.nsi
+;   makensis -DVERSION=0.1.2 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> windows.nsi
 ; Silent: installer.exe /S and "C:\ProgramData\obs-studio\plugins\ntj-obs-mcam\uninstall.exe" /S
 
 Target amd64-unicode

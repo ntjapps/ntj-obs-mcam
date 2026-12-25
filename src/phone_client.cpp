@@ -13,6 +13,10 @@ FetchResult fetch_receiver(const Settings &settings, const PhoneAddress &address
 				    "application/json", receiver_body(settings), HttpLimits(), stop);
 	if (!http.ok) {
 		out.error = http.error;
+#ifdef __APPLE__
+		if (http.no_route)
+			out.failure = Failure::NotAllowed;
+#endif
 		return out;
 	}
 	if (http.status != 200) {

@@ -202,6 +202,8 @@ void set_current_thread_name(const char *name)
 			w[i] = static_cast<wchar_t>(static_cast<unsigned char>(name[i]));
 		fn(GetCurrentThread(), w);
 	}
+#elif defined(__APPLE__)
+	pthread_setname_np(name); // only a thread itself can do it
 #else
 	pthread_setname_np(pthread_self(), name);
 #endif
