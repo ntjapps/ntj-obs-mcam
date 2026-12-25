@@ -9,10 +9,8 @@ FetchResult fetch_receiver(const Settings &settings, const PhoneAddress &address
 	FetchResult out;
 	out.failure = Failure::Unreachable;
 
-	std::string body = "{\"srtPort\":" + std::to_string(settings.srt_port) + ",\"tally\":\"" +
-			   tally_code(settings.tally) + "\"}";
 	HttpResult http = http_post(address.host, address.port, address.authority(), "/api/receiver",
-				    "application/json", body, HttpLimits(), stop);
+				    "application/json", receiver_body(settings), HttpLimits(), stop);
 	if (!http.ok) {
 		out.error = http.error;
 		return out;
@@ -24,10 +22,11 @@ FetchResult fetch_receiver(const Settings &settings, const PhoneAddress &address
 	}
 
 	ValidationResult v = parse_status_json(http.body);
+	expect_phone(v, settings.phone_id);
 	out.failure = v.failure;
 	out.status = v.status;
 	if (v.failure != Failure::None)
-		out.error = "answer refused";
+		out.error = v.failure == Failure::OtherPhone ? "the id is not that of the chosen phone" : "answer refused";
 	return out;
 }
 

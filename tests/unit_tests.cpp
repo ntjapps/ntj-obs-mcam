@@ -25,6 +25,8 @@
 
 using namespace mcam;
 
+void test_discovery(); // discovery_tests.cpp
+
 // ---------------------------------------------------------------- helpers
 
 static RawStatus good_raw(const char *protocol = "webrtc")
@@ -282,6 +284,98 @@ static void test_phone_name()
 
 // ----------------------------------------------------------------- decision
 
+static void test_chosen_phone()
+{
+	const std::string id = "5f0c6f7e9a3b4c1d8e2f7a6b5c4d3e2f";
+	const std::string other = "00000000000000000000000000000b0b";
+	CHECK(valid_phone_id(id));
+	CHECK(!valid_phone_id("") && !valid_phone_id(id + "0") && !valid_phone_id(id.substr(1)) && !valid_phone_id("5F" + id.substr(2)));
+
+	RawStatus raw = good_raw();
+	CHECK_STR(validate_status(raw).status.id, ""); // an app from before the discovery
+	for (const RawValue &bad : {RawValue::string("nonsense"), RawValue::integer(5), RawValue::null()}) {
+		raw.id = bad;
+		ValidationResult v = validate_status(raw);
+		CHECK(v.failure == Failure::None && v.status.id.empty());
+		expect_phone(v, "");
+		CHECK(v.failure == Failure::None);
+		expect_phone(v, id);
+		CHECK(v.failure == Failure::OtherPhone);
+	}
+	raw.id = RawValue::string(id);
+	ValidationResult v = validate_status(raw);
+	CHECK_STR(v.status.id, id);
+	expect_phone(v, id);
+	CHECK(v.failure == Failure::None && v.status.live);
+	expect_phone(v, other);
+	CHECK(v.failure == Failure::OtherPhone && !v.status.live && v.status.id.empty());
+	v.failure = Failure::Invalid; // the first reason stays
+	expect_phone(v, id);
+	CHECK(v.failure == Failure::Invalid);
+
+	Settings s = cfg();
+	s.tally = Tally::Program;
+	CHECK_STR(receiver_body(s), "{\"srtPort\":9999,\"tally\":\"program\"}");
+	s.phone_id = id;
+	CHECK_STR(receiver_body(s), "{\"srtPort\":9999,\"tally\":\"program\",\"phone\":\"" + id + "\"}");
+	s.phone_id = "\",\"x\":\"";
+	CHECK_STR(receiver_body(s), "{\"srtPort\":9999,\"tally\":\"program\"}");
+
+	const Availability all;
+	s.phone_id = id;
+	PhoneStatus st = status_of(Protocol::WebRtc);
+	st.id = id;
+	Decision d = decide(s, seen(st, 1000), 1100, all);
+	CHECK(d.child.has_value());
+	st.id = other;
+	d = decide(s, seen(st, 1000), 1100, all);
+	CHECK(!d.child && d.phone_name.empty());
+	CHECK_STR(d.status, "Another phone has this address now, looking for the chosen phone");
+	s.phone_name = "Cam 1";
+	Observation o;
+	o.last_failure = Failure::OtherPhone;
+	CHECK_STR(decide(s, o, 1000, all).status, "Another phone has this address now, looking for Cam 1");
+	CHECK(must_search(s, o, 1000));
+	o.last_failure = Failure::Unreachable;
+	CHECK_STR(decide(s, o, 1000, all).status, "Phone not reachable, looking for Cam 1");
+	CHECK(must_search(s, o, 1000));
+	o = Observation();
+	CHECK(!must_search(s, o, 1000)); // at a start the last address is asked first
+	st.id = id;
+	o = seen(st, 1000);
+	o.last_failure = Failure::Unreachable;
+	CHECK(!must_search(s, o, 1000 + kSearchAfterMs)); // one lost answer
+	CHECK(must_search(s, o, 1001 + kSearchAfterMs));
+	s.address.clear();
+	CHECK_STR(decide(s, Observation(), 1000, all).status, "Looking for Cam 1");
+	CHECK(must_search(s, Observation(), 1000));
+	s = cfg(); // typed: never
+	o.last_failure = Failure::Unreachable;
+	CHECK(!must_search(s, o, 100000));
+	CHECK_STR(decide(s, Observation(), 1000, all).status, "Phone not reachable");
+}
+
+static void test_address_turn()
+{
+	const std::vector<std::string> heard = {"c", "b", "a"}; // only the one heard first is right
+	AddressTurn turn;
+	std::string at = "old";
+	std::string order;
+	for (int i = 0; i < 9; i++) {
+		at = turn.next(heard, "old", at);
+		order += at + " ";
+	}
+	CHECK_STR(order, "c b a old c b a old c ");
+	CHECK_STR(turn.next({"new", "c", "b", "a"}, "old", at), "new"); // one that comes later does not have to wait
+	turn.answered();
+	CHECK_STR(turn.next(heard, "c", "a"), "c");
+	CHECK_STR(turn.next({"b"}, "", "b"), ""); // no other one
+	CHECK_STR(turn.next({}, "a", "a"), "");
+	CHECK_STR(turn.next({}, "", ""), "");
+	CHECK_STR(turn.next({}, "a", ""), "a");
+	CHECK_STR(turn.next({}, "a", "gone"), "a"); // back to where it was, when nothing is heard any more
+}
+
 static void test_decide()
 {
 	Availability all;
@@ -296,7 +390,7 @@ static void test_decide()
 
 	{ // address and port problems
 		Decision d = decide(cfg(""), Observation(), t0, all);
-		CHECK_STR(d.status, "Enter the phone address (the app shows it at the top left)");
+		CHECK_STR(d.status, "Choose the phone in the list, or type its address (the app shows it at the top left)");
 		CHECK(!d.child);
 		d = decide(cfg("bad host"), Observation(), t0, all);
 		CHECK_STR(d.status, "Phone address is not valid");
@@ -968,6 +1062,32 @@ static void test_poller()
 		Snapshot fresh = p.snapshot();
 		CHECK(fresh.obs.last_ok && fresh.obs.last_ok->protocol == Protocol::Srt); // from 10.0.0.2
 	}
+	{ // another chosen phone is like another address; another phone at the address ends the picture at once
+		std::atomic<int> answer{0};
+		Poller p([&](const Settings &s, const PhoneAddress &, const std::atomic<bool> &) {
+			FetchResult r;
+			r.status = status_of(Protocol::Srt);
+			r.status.id = s.phone_id;
+			if (answer == 1)
+				r.failure = Failure::OtherPhone;
+			return r;
+		});
+		Settings s = cfg("127.0.0.1");
+		s.phone_id = "a";
+		p.set_settings(s);
+		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+		s.phone_name = "Cam 1"; // no reason to ask again
+		p.set_settings(s);
+		CHECK(p.snapshot().obs.last_ok.has_value());
+		s.phone_id = "b";
+		p.set_settings(s);
+		Snapshot snap = p.snapshot();
+		CHECK(!snap.obs.last_ok || snap.obs.last_ok->id == "b");
+		CHECK(eventually([&] { auto o = p.snapshot().obs.last_ok; return o && o->id == "b"; }));
+		answer = 1;
+		CHECK(eventually([&] { return p.snapshot().obs.last_failure == Failure::OtherPhone; }));
+		CHECK(!p.snapshot().obs.last_ok);
+	}
 	{ // a new tally is told at once and forgets nothing about the phone; new settings keep it
 		std::mutex m;
 		std::vector<Tally> told;
@@ -1339,6 +1459,8 @@ int main()
 	test_address();
 	test_validation();
 	test_phone_name();
+	test_chosen_phone();
+	test_address_turn();
 	test_decide();
 	test_child_equality();
 	test_child_ready();
@@ -1348,6 +1470,7 @@ int main()
 	test_http_client();
 #endif
 	test_poller();
+	test_discovery();
 
 	std::printf("%d checks passed, %d failed\n", check::passes(), check::failures());
 	return check::failures() ? 1 : 0;

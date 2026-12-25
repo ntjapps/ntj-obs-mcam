@@ -3,6 +3,7 @@
 #include <util/platform.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <algorithm>
@@ -10,8 +11,10 @@
 #include <vector>
 
 #include "decision.hpp"
+#include "discovery.hpp"
 #include "doctor_section.hpp"
 #include "http.hpp"
+#include "mdns.hpp"
 #include "ndi/camera.hpp"
 #include "ndi/runtime.hpp"
 #include "phone_client.hpp"
@@ -20,6 +23,12 @@
 namespace {
 
 constexpr const char *kSourceId = "ntj_mcam_source";
+constexpr const char *kPhone = "phone_id"; // "" when the address is typed
+constexpr const char *kSearch = "search";
+// The last address and name of the chosen phone, and the id that they belong to.
+constexpr const char *kKnownPhone = "phone_known_id";
+constexpr const char *kKnownAddress = "phone_known_address";
+constexpr const char *kKnownName = "phone_known_name";
 constexpr const char *kHost = "host";
 constexpr const char *kSrtPort = "srt_port";
 constexpr const char *kStatus = "status";
@@ -28,6 +37,9 @@ constexpr const char *kUseName = "use_name";
 constexpr int64_t kStepIntervalMs = 100;
 constexpr int64_t kRuntimeRetryMs = 10000;
 constexpr int64_t kNdiDarkMs = 5000;
+constexpr int64_t kWindowSearchMs = 60000; // after a settings window was opened; nobody says when it is closed
+constexpr int64_t kSourceSearchMs = 15000; // renewed for as long as a chosen phone does not answer
+constexpr int64_t kMoveIntervalMs = 3000; // a new address gets this long to answer before another one is tried
 constexpr int kFallbackWidth = 1280;
 constexpr int kFallbackHeight = 720;
 
@@ -43,6 +55,9 @@ struct McamSource {
 	std::string phone_name;
 	int hint_width = 0;
 	int hint_height = 0;
+	std::string phone_id; // the phone chosen in the list, "" when the address is typed
+	std::string known_address; // where that phone answered last; the poller has the one that is tried now
+	std::string known_name;
 	// What the doctor is told about the phone. No address in here.
 	bool doctor_configured = false;
 	bool doctor_reachable = false;
@@ -53,6 +68,12 @@ struct McamSource {
 	std::atomic<int64_t> last_step_ms{0};
 	std::string logged_status;
 	int64_t ndi_dark_since_ms = 0; // the phone sends NDI, but its picture has not come yet
+	int64_t moved_ms = 0; // when another address of the chosen phone was taken
+	mcam::AddressTurn turn;
+
+	std::atomic<int64_t> window_until_ms{0}; // a settings window was opened lately: its list follows the phones
+	std::atomic<bool> typing{false}; // an address was typed since then: drawing the window anew would take the focus
+	std::string typed_host; // guarded by lock
 
 	std::string phone_key; // which phone; guarded by g_sources_lock
 };
@@ -70,6 +91,45 @@ const char *text(const char *key, const char *fallback)
 {
 	const char *t = obs_module_text(key);
 	return (!t || std::strcmp(t, key) == 0) ? fallback : t;
+}
+
+// Tells the open settings windows that the list of phones has changed. On the search thread.
+void phones_changed()
+{
+	std::vector<obs_source_t *> refs;
+	{
+		std::lock_guard<std::mutex> lk(g_sources_lock);
+		const int64_t now = mcam::now_ms();
+		for (const McamSource *s : g_sources) {
+			if (s->window_until_ms <= now || s->typing)
+				continue;
+			if (obs_source_t *ref = obs_source_get_ref(s->self))
+				refs.push_back(ref);
+		}
+	}
+	for (obs_source_t *ref : refs) {
+		obs_source_update_properties(ref);
+		obs_source_release(ref);
+	}
+}
+
+// One search for all sources. It does nothing until somebody takes a lease.
+mcam::Discovery &discovery()
+{
+	static mcam::Discovery *d = [] {
+		mcam::DiscoveryOptions options;
+		// For the tests: ask only this address (IP:port), over the loopback.
+		const char *test = std::getenv("NTJ_MCAM_DISCOVERY");
+		if (auto to = mcam::parse_address(test ? test : ""); to && to->is_ip() && !to->ipv6) {
+			options.group = to->host;
+			options.port = to->port;
+			options.adapters = [] { return std::vector<std::string>{"127.0.0.1"}; };
+		}
+		auto *made = new mcam::Discovery(options); // lives until the process ends, like the NDI finder
+		made->on_change(phones_changed);
+		return made;
+	}();
+	return *d;
 }
 
 obs_source_t *ref_current(McamSource *s)
@@ -188,14 +248,58 @@ void mcam_update(void *data, obs_data_t *settings)
 {
 	auto *s = static_cast<McamSource *>(data);
 	mcam::Settings cfg;
-	cfg.address = obs_data_get_string(settings, kHost);
 	cfg.srt_port = static_cast<int>(obs_data_get_int(settings, kSrtPort));
+	cfg.phone_id = obs_data_get_string(settings, kPhone);
+	if (!mcam::valid_phone_id(cfg.phone_id))
+		cfg.phone_id.clear();
+	const std::string host = obs_data_get_string(settings, kHost);
+	if (cfg.phone_id.empty())
+		cfg.address = host;
+	const std::vector<mcam::FoundPhone> found = discovery().find(cfg.phone_id);
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		if (!cfg.phone_id.empty() || host.empty())
+			s->typing = false;
+		else if (host != s->typed_host)
+			s->typing = true;
+		s->typed_host = host;
+		if (cfg.phone_id != s->phone_id) {
+			s->phone_id = cfg.phone_id;
+			s->known_address.clear();
+			s->known_name.clear();
+			if (!cfg.phone_id.empty() && cfg.phone_id == obs_data_get_string(settings, kKnownPhone)) {
+				auto last = mcam::parse_address(obs_data_get_string(settings, kKnownAddress));
+				if (last && last->is_ip())
+					s->known_address = last->authority();
+				s->known_name = mcam::display_name(obs_data_get_string(settings, kKnownName));
+			}
+			if (!found.empty())
+				s->known_name = found.front().name;
+			if (!cfg.phone_id.empty())
+				cfg.address = found.empty() ? s->known_address : found.front().address;
+		} else if (!cfg.phone_id.empty()) {
+			cfg.address = s->poller->snapshot().settings.address;
+		}
+	}
 	s->poller->set_settings(cfg);
 	s->last_step_ms = 0;
 }
 
+// On OBS's own thread, when it saves the scenes. The settings object has no lock, so no other thread writes to it.
+void mcam_save(void *data, obs_data_t *settings)
+{
+	auto *s = static_cast<McamSource *>(data);
+	std::lock_guard<std::mutex> lk(s->lock);
+	if (s->phone_id.empty())
+		return;
+	obs_data_set_string(settings, kKnownPhone, s->phone_id.c_str());
+	obs_data_set_string(settings, kKnownAddress, s->known_address.c_str());
+	obs_data_set_string(settings, kKnownName, s->known_name.c_str());
+}
+
 void mcam_defaults(obs_data_t *settings)
 {
+	obs_data_set_default_string(settings, kPhone, "");
 	obs_data_set_default_string(settings, kHost, "");
 	obs_data_set_default_int(settings, kSrtPort, mcam::kDefaultSrtPort);
 }
@@ -244,12 +348,98 @@ bool mcam_use_name_clicked(obs_properties_t *props, obs_property_t *, void *data
 	return true;
 }
 
+void window_in_use(McamSource *s)
+{
+	s->window_until_ms = mcam::now_ms() + kWindowSearchMs;
+}
+
+// The address is only asked for when it is typed by hand.
+bool mcam_phone_picked(void *data, obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	if (auto *s = static_cast<McamSource *>(data)) {
+		window_in_use(s);
+		discovery().lease(kWindowSearchMs);
+	}
+	obs_property_t *host = obs_properties_get(props, kHost);
+	const bool typed = !mcam::valid_phone_id(obs_data_get_string(settings, kPhone));
+	if (!host || obs_property_visible(host) == typed)
+		return false;
+	obs_property_set_visible(host, typed);
+	return true;
+}
+
+// "Cam 1 (192.168.1.24)". Two phones can have the same name.
+std::string phone_label(const std::string &name, const std::string &address)
+{
+	const std::string usual = ":" + std::to_string(mcam::kDefaultPhonePort);
+	std::string shown = address;
+	if (shown.size() > usual.size() && shown.compare(shown.size() - usual.size(), usual.size(), usual) == 0)
+		shown.resize(shown.size() - usual.size());
+	std::string label = name.empty() ? text("Phone.NoName", "Phone") : name;
+	return shown.empty() ? label : label + " (" + shown + ")";
+}
+
+void fill_phone_list(obs_property_t *list, McamSource *s)
+{
+	obs_property_list_clear(list);
+	obs_property_list_add_string(list, text("Phone.Typed", "Type the address by hand"), "");
+	if (!s)
+		return;
+	std::string chosen, label;
+	bool answers;
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		chosen = s->phone_id;
+		label = phone_label(s->known_name, s->known_address);
+		answers = s->doctor_reachable;
+	}
+	for (const mcam::FoundPhone &p : discovery().phones()) {
+		obs_property_list_add_string(list, phone_label(p.name, p.address).c_str(), p.id.c_str());
+		if (p.id == chosen)
+			chosen.clear();
+	}
+	if (!chosen.empty()) {
+		if (!answers)
+			label += std::string(" ") + text("Phone.NotFound", "(not found now)");
+		obs_property_list_add_string(list, label.c_str(), chosen.c_str());
+	}
+	s->typing = false; // the window is drawn now, so nothing is missing in it
+	window_in_use(s);
+}
+
+void add_phone_list(obs_properties_t *props, McamSource *s)
+{
+	obs_property_t *list = obs_properties_add_list(props, kPhone, text("Phone", "Phone"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	fill_phone_list(list, s);
+	if (!s)
+		return;
+	obs_property_set_modified_callback2(list, mcam_phone_picked, s);
+	discovery().lease(kWindowSearchMs);
+}
+
+bool mcam_search_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+	discovery().search_again(kWindowSearchMs);
+	auto *s = static_cast<McamSource *>(data);
+	obs_property_t *list = obs_properties_get(props, kPhone);
+	if (!s || !list)
+		return false;
+	fill_phone_list(list, s); // what came while an address was typed was not shown yet
+	return true;
+}
+
 obs_properties_t *mcam_properties(void *data)
 {
 	auto *s = static_cast<McamSource *>(data);
 	obs_properties_t *props = obs_properties_create();
 
+	add_phone_list(props, s);
+	obs_properties_add_button2(props, kSearch, text("Search", "Search again"), mcam_search_clicked, s);
 	obs_property_t *host = obs_properties_add_text(props, kHost, text("Host", "Phone address (port 8080)"), OBS_TEXT_DEFAULT);
+	if (s) {
+		std::lock_guard<std::mutex> lk(s->lock);
+		obs_property_set_visible(host, s->phone_id.empty());
+	}
 	obs_property_set_long_description(host, text("Host.Hint", "The app on the phone shows it at the top left, for example 192.168.1.24. An IP address or a name. Port 8080 is added by itself; type :port only if it is another one. A name is turned into an IPv4 address."));
 	obs_properties_add_int(props, kSrtPort, text("SrtPort", "SRT port on this PC (for SRT only)"), 1, 65535, 1);
 
@@ -349,6 +539,11 @@ mcam::Tally tally_of(obs_source_t *source)
 void update_tally(McamSource *s, const mcam::Snapshot &snap)
 {
 	auto phone = mcam::parse_address(snap.settings.address);
+	// A chosen phone counts only once it has answered there: the address may belong to another phone by now, which must
+	// not hear that it is on air.
+	const bool confirmed = snap.settings.phone_id.empty() || snap.obs.last_ok;
+	if (!confirmed)
+		phone.reset();
 	if (phone && !phone->is_ip() && !snap.obs.resolved_ip.empty())
 		phone->host = snap.obs.resolved_ip; // one source may have the phone's name and the other its address
 	std::vector<obs_source_t *> others;
@@ -367,12 +562,42 @@ void update_tally(McamSource *s, const mcam::Snapshot &snap)
 		highest = std::max(highest, tally_of(o));
 		obs_source_release(o);
 	}
-	s->poller->set_tally(highest);
+	s->poller->set_tally(confirmed ? highest : mcam::Tally::Off);
 	// NDI tells the phone by itself, from the camera inside this source; it must not say something else.
 	for (obs_source_t *child : {s->current, s->pending}) {
 		if (child)
 			ntj::ndi::camera_set_preview(child, highest != mcam::Tally::Off);
 	}
+}
+
+// The chosen phone does not answer where it was: tries the addresses where the search has heard it, and the one where
+// it answered last. Only memory is read here, the search has its own thread.
+void follow_phone(McamSource *s, mcam::Snapshot &snap, int64_t now)
+{
+	if (snap.obs.last_ok)
+		s->turn.answered();
+	if (!mcam::must_search(snap.settings, snap.obs, now))
+		return;
+	discovery().lease(kSourceSearchMs, snap.settings.phone_id);
+	if (s->moved_ms && now - s->moved_ms < kMoveIntervalMs)
+		return;
+	std::vector<std::string> heard;
+	for (const mcam::FoundPhone &p : discovery().find(snap.settings.phone_id))
+		heard.push_back(p.address);
+	std::string last_good;
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		if (s->phone_id != snap.settings.phone_id)
+			return; // another one was chosen just now
+		last_good = s->known_address;
+	}
+	const std::string address = s->turn.next(heard, last_good, snap.settings.address);
+	if (address.empty())
+		return;
+	s->moved_ms = now;
+	snap.settings.address = address;
+	s->poller->set_settings(snap.settings);
+	snap = s->poller->snapshot();
 }
 
 void mcam_tick(void *data, float)
@@ -384,6 +609,17 @@ void mcam_tick(void *data, float)
 	s->last_step_ms = now;
 
 	mcam::Snapshot snap = s->poller->snapshot();
+	follow_phone(s, snap, now);
+	{
+		std::lock_guard<std::mutex> lk(s->lock);
+		if (!s->phone_id.empty() && s->phone_id == snap.settings.phone_id) {
+			if (snap.obs.last_ok)
+				s->known_address = snap.settings.address;
+			if (snap.obs.last_ok && !snap.obs.last_ok->name.empty())
+				s->known_name = snap.obs.last_ok->name;
+			snap.settings.phone_name = s->known_name;
+		}
+	}
 	update_tally(s, snap);
 	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
 	std::string status = d.phone_name.empty() ? d.status : d.phone_name + ": " + d.status;
@@ -394,7 +630,7 @@ void mcam_tick(void *data, float)
 		s->phone_name = d.phone_name;
 		s->hint_width = d.width;
 		s->hint_height = d.height;
-		s->doctor_configured = !snap.settings.address.empty();
+		s->doctor_configured = !snap.settings.address.empty() || !snap.settings.phone_id.empty();
 		s->doctor_reachable = snap.obs.last_ok && now - snap.obs.last_ok_ms < mcam::kGoneAfterMs;
 		// empty after another address was typed: the old phone's figures are not those of the new one
 		s->doctor_status = snap.obs.last_ok ? *snap.obs.last_ok : mcam::PhoneStatus();
@@ -555,6 +791,12 @@ std::vector<DoctorPhone> doctor_phones()
 
 } // namespace mcam
 
+void mcam_stop_discovery()
+{
+	if (!discovery().stop())
+		blog(LOG_WARNING, "[ntj-obs-mcam] the search for phones was still busy and has been let go");
+}
+
 // On OBS's user interface thread.
 void mcam_frontend_event(enum obs_frontend_event event)
 {
@@ -569,8 +811,11 @@ void mcam_frontend_event(enum obs_frontend_event event)
 		obs_source_release(scene);
 		break;
 	}
-	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 	case OBS_FRONTEND_EVENT_EXIT:
+		mcam_stop_discovery();
+		set_preview_scene(nullptr);
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		set_preview_scene(nullptr);
 		break;
 	default:
@@ -591,6 +836,7 @@ void register_mcam_source()
 	info.create = mcam_create;
 	info.destroy = mcam_destroy;
 	info.update = mcam_update;
+	info.save = mcam_save;
 	info.get_defaults = mcam_defaults;
 	info.get_properties = mcam_properties;
 	info.video_tick = mcam_tick;

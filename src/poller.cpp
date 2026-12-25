@@ -65,6 +65,9 @@ static void run(std::shared_ptr<Poller::Impl> impl)
 				impl->obs.last_failure = Failure::None;
 				impl->last_error.clear();
 			} else {
+				// One lost answer keeps the picture, but not when the address belongs to another phone now.
+				if (r.failure == Failure::OtherPhone)
+					impl->obs.last_ok.reset();
 				impl->obs.last_failure = r.failure;
 				impl->last_error = r.error;
 			}
@@ -93,7 +96,8 @@ void Poller::set_settings(const Settings &settings)
 {
 	std::lock_guard<std::mutex> lk(impl_->m);
 	// OBS calls update for many reasons; the same values change nothing.
-	if (settings.address == impl_->settings.address && settings.srt_port == impl_->settings.srt_port)
+	if (settings.address == impl_->settings.address && settings.srt_port == impl_->settings.srt_port &&
+	    settings.phone_id == impl_->settings.phone_id)
 		return;
 	const Tally tally = impl_->settings.tally;
 	impl_->settings = settings;

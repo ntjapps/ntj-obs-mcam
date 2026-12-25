@@ -36,7 +36,7 @@ python3 -I /src/tests/fake_phone.py --port "$port" > "$work/phone.log" 2>&1 &
 phone_pid=$!
 trap 'kill $phone_pid 2>/dev/null || true' EXIT
 sleep 1
-timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
+timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" \
   "$work/build/headless_test" \
   /out/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so \
   /out/linux/ntj-obs-mcam/data \

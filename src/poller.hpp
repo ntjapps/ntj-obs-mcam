@@ -38,7 +38,7 @@ public:
 	Poller &operator=(const Poller &) = delete;
 
 	// Forgets what it knew about the phone and asks again at once. Does nothing
-	// when the address and the port are the same as before. The tally in `settings` is not used.
+	// when the address, the port and the chosen phone are the same as before. The tally in `settings` is not used.
 	void set_settings(const Settings &settings);
 	// Tells the phone at once, not at the next second. What is known about the phone stays.
 	void set_tally(Tally tally);

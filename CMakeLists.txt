@@ -17,7 +17,8 @@ set(NTJ_FRONTEND_IMPORT_LIB "" CACHE FILEPATH "Import library for obs-frontend-a
 
 find_package(Threads REQUIRED)
 
-add_library(mcam_core STATIC src/decision.cpp src/http.cpp src/poller.cpp src/doctor_section.cpp)
+add_library(mcam_core STATIC src/decision.cpp src/http.cpp src/poller.cpp src/mdns.cpp src/discovery.cpp
+  src/doctor_section.cpp)
 target_include_directories(mcam_core PUBLIC src)
 target_compile_options(mcam_core PRIVATE -Wall -Wextra)
 if(NOT WIN32)
@@ -26,7 +27,7 @@ if(NOT WIN32)
 endif()
 target_link_libraries(mcam_core PUBLIC Threads::Threads doctor_core ndi_core)
 if(WIN32)
-  target_link_libraries(mcam_core PUBLIC ws2_32)
+  target_link_libraries(mcam_core PUBLIC ws2_32 iphlpapi)
 endif()
 
 # The doctor (src/doctor, see docs/doctor.md). It is copied unchanged into the other NTJ plugins.
@@ -107,7 +108,7 @@ if(NTJ_BUILD_TESTS)
     add_test(NAME ${name} COMMAND ${name})
   endforeach()
 
-  add_executable(unit_tests tests/unit_tests.cpp)
+  add_executable(unit_tests tests/unit_tests.cpp tests/discovery_tests.cpp)
   target_compile_options(unit_tests PRIVATE -Wall -Wextra)
   target_link_libraries(unit_tests PRIVATE mcam_core)
   add_test(NAME unit_tests COMMAND unit_tests)

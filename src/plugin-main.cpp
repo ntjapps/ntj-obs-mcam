@@ -15,6 +15,7 @@ OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("ntj-obs-mcam", "en-US")
 
 void register_mcam_source();
+void mcam_stop_discovery();
 void mcam_frontend_event(enum obs_frontend_event event);
 
 namespace mcam {
@@ -121,6 +122,7 @@ MODULE_EXPORT void obs_module_unload(void)
 	if (g_event_callback)
 		obs_frontend_remove_event_callback(on_frontend_event, nullptr);
 	g_event_callback = false;
+	mcam_stop_discovery();
 	ntj::doctor::unload();
 	ntj::ndi::shut_down_output();
 	ntj::ndi::stop_all_cameras();
