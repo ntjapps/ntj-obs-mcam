@@ -108,6 +108,7 @@ Checked in the source of OBS 33.0.3:
 - The source does not set `OBS_SOURCE_SRGB`. OBS then mixes it by the numbers, as the sender means it. Otherwise shadows would come out too light: half a black shadow on white gives 128 by the numbers and 188 as light.
 - With a 10-bit or HDR canvas OBS's target holds light, so mixing as light is the only way. The source then turns the straight colours into light first, and white gets the brightness that is set for SDR white in OBS.
 - When OBS first draws the source into a texture of its own (crop, scale filter, another blending mode, a show or hide transition, a filter, a scene inside a scene), it mixes that texture as light. For an item, "Blending Method: SRGB Off" in its menu prevents this.
+- OBS's Metal renderer (macOS, an experimental choice in its settings) refuses to copy a part that touches the right or lower edge of a texture. There the picture gets one spare transparent row and column that are never drawn.
 - After a loss of the graphics card (Windows) the connection is made anew, which brings a whole picture.
 - When the graphics card has no room for a part, the source shows nothing rather than an old picture, and makes a new connection for a whole one, at most every 5 seconds.
 - No library was added. OBS's own picture reader takes only files and lets FFmpeg guess their kind, and OBS does not hand out its WebSocket code. The few hundred lines for PNG, inflate and WebSocket are in `src/netpicture/`, with tests on damaged input.

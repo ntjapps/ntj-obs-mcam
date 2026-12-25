@@ -6,6 +6,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <vector>
 
 #include <graphics/graphics.h>
 #include <obs-module.h>
@@ -141,19 +142,33 @@ void lost_rebuilt(void *, void *data)
 }
 #endif
 
+// OBS's Metal renderer (macOS, only when the user chooses it) copies a part only when it ends before the right and the lower edge
+// of the texture that it goes into (seen in the source of OBS 33.0.3). There the texture has one row and one column more than the
+// picture; they stay transparent and are not drawn.
+uint32_t spare()
+{
+	return gs_get_device_type() == GS_DEVICE_METAL ? 1 : 0;
+}
+
+bool has_size(gs_texture_t *texture, uint32_t width, uint32_t height)
+{
+	return texture && gs_texture_get_width(texture) == width + spare() && gs_texture_get_height(texture) == height + spare();
+}
+
 // OBS can only write a whole texture from memory (Map with WRITE_DISCARD in Direct3D 11: what is not written is lost).
 // So a part goes into a texture of about its own size, and the graphics card copies it into the picture.
 // False when the picture is not complete afterwards.
 bool put(Source &s, const Part &part)
 {
-	const bool fits = s.texture && gs_texture_get_width(s.texture) == part.picture_width &&
-			  gs_texture_get_height(s.texture) == part.picture_height;
-	if (!fits) {
+	if (!has_size(s.texture, part.picture_width, part.picture_height)) {
 		if (!part.whole)
 			return false;
 		gs_texture_destroy(s.texture);
+		const uint32_t w = part.picture_width + spare(), h = part.picture_height + spare();
 		// Without content, or Direct3D would keep a copy of it for a lost card, and then show that old picture.
-		s.texture = gs_texture_create(part.picture_width, part.picture_height, GS_RGBA, 1, nullptr, 0);
+		const std::vector<uint8_t> empty(spare() ? static_cast<size_t>(w) * h * 4 : 0);
+		const uint8_t *content = empty.data();
+		s.texture = gs_texture_create(w, h, GS_RGBA, 1, spare() ? &content : nullptr, 0);
 		if (!s.texture)
 			return false;
 	}
@@ -230,7 +245,7 @@ void render(void *data, gs_effect_t *)
 	Source &s = of(data);
 	uint32_t width, height;
 	size_of(s, width, height);
-	if (!s.texture || !s.client.visible() || gs_texture_get_width(s.texture) != width || gs_texture_get_height(s.texture) != height)
+	if (!s.client.visible() || !has_size(s.texture, width, height))
 		return;
 
 	const enum gs_color_space space = gs_get_color_space();
@@ -246,7 +261,7 @@ void render(void *data, gs_effect_t *)
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), s.texture);
 	while (gs_effect_loop(effect, "Draw"))
-		gs_draw_sprite(s.texture, 0, width, height);
+		gs_draw_sprite_subregion(s.texture, 0, 0, 0, width, height);
 	gs_blend_state_pop();
 	gs_enable_framebuffer_srgb(previous);
 }
