@@ -152,8 +152,37 @@ static void add_whip(ntj::doctor::Section &s, const DoctorWhip &whip)
 						  "upload when the server is in the same network."});
 }
 
+// Words that stand still cost nothing, so a picture counts with what its busiest second took, and only when that can
+// load this PC or its network: more than a twentieth of what a 1080p30 camera takes to decode, or more than 5 Mbps.
+static void add_pictures(ntj::doctor::Section &s, const std::vector<DoctorPicture> &pictures)
+{
+	using namespace ntj::doctor;
+	double kbps = 0;
+	for (const DoctorPicture &p : pictures) {
+		if (!p.connected || p.width <= 0 || p.height <= 0 ||
+		    (p.pixels_per_second < 1920.0 * 1080.0 * 30 / 20 && p.kbps < 5000))
+			continue;
+		Workload w;
+		w.kind = Kind::Receive;
+		w.label = "Network picture, when most of it moves";
+		w.width = p.width;
+		w.height = p.height;
+		w.fps = std::max(0.1, p.pixels_per_second / p.width / p.height); // as if whole pictures had come
+		w.bitrate_kbps = p.kbps;
+		// Not running: it is a peak, and the doctor may measure this PC while it is connected.
+		w.active = false;
+		s.workloads.push_back(w);
+		kbps += p.kbps;
+	}
+	if (kbps <= 0)
+		return;
+	s.network_down_kbps = s.network_down_kbps.value_or(0) + kbps;
+	s.notes.push_back({Level::Advice, "Network pictures took up to " + mbps(kbps) +
+						  " so far. They are made for words and still pictures; send moving pictures over NDI."});
+}
+
 ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,
-					  const DoctorNdi &ndi, const DoctorWhip &whip)
+					  const DoctorNdi &ndi, const DoctorWhip &whip, const std::vector<DoctorPicture> &pictures)
 {
 	using namespace ntj::doctor;
 	Section s;
@@ -248,6 +277,7 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 	}
 	add_ndi(s, ndi, any_ndi);
 	add_whip(s, whip);
+	add_pictures(s, pictures);
 	if (down_kbps > kGigabitPlanKbps)
 		s.notes.push_back({Level::Warning, "The phones send about " + mbps(down_kbps) + " together. Plan with at most about " +
 							   mbps(kGigabitPlanKbps) +

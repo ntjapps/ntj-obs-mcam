@@ -60,6 +60,21 @@ DoctorNdi doctor_ndi()
 	return d;
 }
 
+static std::vector<DoctorPicture> doctor_pictures()
+{
+	std::vector<DoctorPicture> all;
+	for (const ntj::net::Load &l : ntj::net::loads()) {
+		DoctorPicture p;
+		p.connected = l.connected;
+		p.width = static_cast<int>(l.width);
+		p.height = static_cast<int>(l.height);
+		p.pixels_per_second = l.pixels_per_second;
+		p.kbps = l.kbps;
+		all.push_back(p);
+	}
+	return all;
+}
+
 } // namespace mcam
 
 namespace {
@@ -101,7 +116,7 @@ bool obs_module_load(void)
 	doctor.plugin = "mcam";
 	doctor.section = [] {
 		return ntj::doctor::section_to_json(mcam::build_doctor_section(mcam::doctor_phones(), NTJ_OBS_MCAM_VERSION, mcam::doctor_ndi(),
-									       ntj::whip::doctor_whip()));
+									       ntj::whip::doctor_whip(), mcam::doctor_pictures()));
 	};
 	ntj::doctor::register_provider(doctor);
 

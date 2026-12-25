@@ -67,7 +67,17 @@ struct DoctorWhip {
 	int mbps = 0;
 };
 
+// What the doctor is told about one network picture with transparency. Its address is not in here, and must not be.
+struct DoctorPicture {
+	bool connected = false;
+	int width = 0;
+	int height = 0;
+	double pixels_per_second = 0; // unpacked in the busiest second so far
+	int kbps = 0;                 // received in the busiest second so far
+};
+
 ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,
-					  const DoctorNdi &ndi = DoctorNdi(), const DoctorWhip &whip = DoctorWhip());
+					  const DoctorNdi &ndi = DoctorNdi(), const DoctorWhip &whip = DoctorWhip(),
+					  const std::vector<DoctorPicture> &pictures = {});
 
 } // namespace mcam
