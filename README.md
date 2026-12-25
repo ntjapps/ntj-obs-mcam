@@ -143,7 +143,7 @@ You can change the protocol on the phone while it is live. The old picture stays
 1. Install the NDI 6 Runtime ([step 2 above](#2-install-the-ndi-6-runtime-only-for-ndi)) and start OBS.
 2. In OBS, add a source: **"NTJ Camera (NDI®)"**.
 3. Pick the camera in the list **"Camera"**. The names look like `COMPUTER (Camera name)`. If it is missing, press **"Refresh list"** and wait a few seconds: new cameras appear by themselves for about 30 seconds. You can also type the name. The NDI output of this same OBS is left out of the list.
-4. Close the window with OK and look at the picture. To see what the plugin says about the camera, open the source's properties again and read the text under the settings. It should say something like "Receiving 1920x1080 at 30.0 fps (UYVY)". While the window is open, this text does not follow every change: right after you picked a camera it can still say "Choose a camera.". If you install the runtime while the window is open, press "Refresh list", and the text is updated.
+4. Read the text under the settings. It should say something like "Receiving 1920x1080 at 30.0 fps (UYVY)". It is written again a few seconds after you picked a camera in the list, and when you press "Refresh list"; it does not follow every other change. Then close the window with OK and look at the picture.
 
 The camera's sound comes with the picture. You control it in OBS's audio mixer (volume, mute).
 
@@ -202,7 +202,7 @@ The protocol, picture size, frame rate, microphone and SRT delay are set on the 
 | Setting | Default | What it does and when to change it |
 |---|---|---|
 | Camera | empty | The camera to show. Pick it from the list or type its name. |
-| Refresh list | button | Looks for cameras again. |
+| Refresh list | button | Looks for cameras again and reads the status text again. |
 | Keep ready while hidden (...) | on | Keeps the camera connected and decoded while it is not shown, so a cut to it has a picture at once. This costs network and processor for every camera. **Untick it on a slow PC or with many cameras.** An unticked camera disconnects about 10 seconds after it was last shown and needs a moment to connect again. |
 | Play the sound of this camera | on | Untick it when you do not want this camera's sound, for example because the sound comes from the mixing desk. |
 | Picture format | Automatic | How the picture is handed to OBS. Automatic takes "UYVY (fast)" with a graphics card and "BGRX (for OBS without a graphics card)" when OBS draws in software. Leave it. |
@@ -301,8 +301,8 @@ For this plugin it shows each phone, the connected NDI cameras and the NDI outpu
 The buttons:
 
 - **"Check again"** reads everything again. Press it once more after about 10 seconds: late frames can only be judged after some time.
-- **"Measure this PC"** tries the real video encoders with moving test pictures, for at most about 20 seconds. After that, rough estimates for encoders are replaced with measured numbers. It runs at low priority, and you can cancel it. It does not start while OBS streams or records or while an NTJ plugin is working, and it stops when one of them starts. For this plugin, a live phone, a connected NDI camera (also a hidden one) and an NDI output with a receiver count as working. Results are kept for each processor and OBS version. **Do not press it during a show.**
-- **"Save report"** writes a text file. Choose its place in "Report file". When that is empty, the file is `ntj-doctor-report.txt` in `%APPDATA%\obs-studio\plugin_config\ntj-doctor`. It has no keys, addresses or user names in it, and it shows a disk only as a drive letter. It does show the names of your cameras and phones, so look through it before you send it.
+- **"Measure this PC"** tries the real video encoders with moving test pictures, for at most about 20 seconds. After that, rough estimates for encoders are replaced with measured numbers. It runs at low priority, and you can cancel it. It does not start while OBS streams or records or while an NTJ plugin is working, and it stops when one of them starts. Receiving cameras does not count as working (for this plugin, a live phone or a connected NDI camera), so you can measure while cameras are kept ready. The doctor then says that the figures are less sure, and stops if a camera comes or goes during the measurement. (A change in the last few seconds is not noticed.) Such a run replaces earlier figures for the same settings, so for the best figures measure once without cameras. An NDI output with a receiver does count. Results are kept for each processor and OBS version. **Do not press it during a show.**
+- **"Save report"** writes a text file. Choose its place in "Report file". When that is empty, the file is `ntj-doctor-report.txt` in `%APPDATA%\obs-studio\plugin_config\ntj-doctor` (a portable OBS: in `config\obs-studio\plugin_config\ntj-doctor` in its own folder). It has no keys, addresses or user names in it, and it shows a disk only as a drive letter. It does show the names that you gave to cameras, phones and stream destinations, so look through it before you send it.
 
 Figures without a measurement are marked "a rough estimate". For developers: how it works, and how a plugin adds its section, is in [docs/doctor.md](docs/doctor.md).
 
@@ -353,7 +353,7 @@ The full delay from the lens to the OBS picture has not been measured with a rea
 
 ## Problems and solutions
 
-First look at the text in the source's properties (press "Refresh status" for a phone; close and open the properties again for an NDI camera). For more, open OBS's log: Help, Log Files. The lines of this plugin start with `[ntj-obs-mcam]`, those of the NDI output with `[ntj-ndi-output]` and those of the doctor with `[ntj-doctor]`.
+First look at the text in the source's properties (press "Refresh status" for a phone, "Refresh list" for an NDI camera). For more, open OBS's log: Help, Log Files. The lines of this plugin start with `[ntj-obs-mcam]`, those of the NDI output with `[ntj-ndi-output]` and those of the doctor with `[ntj-doctor]`.
 
 ### The phone source
 
@@ -449,8 +449,10 @@ First look at the text in the source's properties (press "Refresh status" for a 
 | Message | What to do |
 |---|---|
 | "Late frames are not checked yet. Press Check again in 10 seconds." | Do what it says. |
-| "OBS is streaming. Stop the stream first.", "OBS is recording. Stop the recording first." or "... is working. Stop it first." | "Measure this PC" does not run next to them. Measure when nothing is live. For "NTJ MCam is working. Stop it first." stop the live on the phones, switch off or unplug the NDI cameras, and untick the NDI output. |
+| "OBS is streaming. Stop the stream first.", "OBS is recording. Stop the recording first." or "... is working. Stop it first." | "Measure this PC" does not run next to them. Measure when nothing is live. For "NTJ MCam is working. Stop it first." untick the NDI output, or close what receives it. |
 | "Stopped because OBS started streaming or recording. Nothing was kept." or "Stopped because ... started working. Nothing was kept." | Measure again when nothing is live. |
+| "Stopped because a camera started or stopped being received. Nothing was kept." | Measure again when the cameras stay as they are. |
+| "... was receiving cameras meanwhile. ... less sure than with no camera running." | The figures can be used. For surer ones, switch the cameras off and measure again. |
 | "... did not answer in a way the doctor understands, so its load is not counted. Update it to the newest version." | Install the newest version of that plugin. |
 | "The report could not be saved. Choose another file." | Choose another folder in "Report file". |
 
@@ -569,7 +571,7 @@ In an Ubuntu 26.04 container (OBS 32.1.0 packages):
 2. Runs the unit tests (address checks, answer validation, decisions, switching, HTTP parser, HTTP client against a local test server, poller thread) and the NDI unit tests (loading the runtime, also one that is too old, time handling, texts, network figures, name cleaning).
 3. Runs `tests/ndi_camera_test.cpp` and `tests/ndi_output_test.cpp` in a real libobs, on a stand-in for NDI's library (`tests/fake_ndi.cpp`): receiving, picture and sound, losing and finding the camera, taking over DistroAV's source (also when DistroAV loads first), sending, receivers coming and going, the window. Then `tests/headless_test.cpp`: the built `.so` is loaded into a real libobs under Xvfb (video and audio threads running) and driven against `tests/fake_phone.py`. Instead of the Browser, Media and NDI sources of OBS, the test registers stand-ins with the same ids. They record the settings they are created with and report a picture after a delay.
 4. Runs `tests/srt_test.cpp`: the plugin with OBS's real Media Source and a real SRT stream from ffmpeg. The picture and the sound (a sine as AAC mono 48 kHz, checked in OBS's mix) must arrive, follow a new size, a switch to WebRTC and back, and come back after 3 seconds without the phone.
-5. Runs `tests/doctor_unit_tests.cpp` (JSON and section checks, privacy, estimate, verdict, measuring plan) and `tests/doctor_headless_test.cpp`, twice (the menu owner is this plugin, or a newer copy of the doctor): real libobs and OBS's x264 encoder, a stand-in for the OBS user interface, two other plugins with good and broken sections, a real small measurement, cancelling, a plugin that starts working or OBS that starts streaming during a measurement, closing the window or OBS during a measurement, and the stream settings of OBS's Advanced output (the preset and bitrate in `streamEncoder.json`).
+5. Runs `tests/doctor_unit_tests.cpp` (JSON and section checks, privacy, estimate, verdict, measuring plan) and `tests/doctor_headless_test.cpp`, twice (the menu owner is this plugin, or a newer copy of the doctor): real libobs and OBS's x264 encoder, a stand-in for the OBS user interface, two other plugins with good and broken sections, a real small measurement (with OBS's settings folder as in portable mode), cancelling, a measurement next to received cameras, a plugin that starts working or OBS that starts streaming during a measurement, closing the window or OBS during a measurement, and the stream settings of OBS's Advanced output (the preset and bitrate in `streamEncoder.json`).
 
 ### What `build.sh windows` does
 

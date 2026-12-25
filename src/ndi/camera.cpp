@@ -377,6 +377,11 @@ struct Finder {
 		std::lock_guard<std::mutex> lk(mx);
 		return names;
 	}
+	bool lists(const std::string &name)
+	{
+		std::lock_guard<std::mutex> lk(mx);
+		return std::find(names.begin(), names.end(), name) != names.end();
+	}
 	std::string address_of(const std::string &name)
 	{
 		std::lock_guard<std::mutex> lk(mx);
@@ -728,8 +733,37 @@ struct Runner {
 	bool lost = false;
 	int64_t lost_since = 0;
 	int peers = 0;
+	std::string asked_name; // the camera that was chosen last
+	bool tell_window = false; // an open properties window has not been told how that camera answered
 
 	explicit Runner(Cam &cam) : c(cam) {}
+
+	// The status text of a properties window is made when the window is drawn, so it is drawn again once a newly
+	// chosen camera has answered. Only once, and not for a name that is just being typed: a new drawing takes the
+	// keyboard away from the box.
+	void tell_window_when_settled(int64_t now)
+	{
+		if (!tell_window)
+			return;
+		const State s = static_cast<State>(c.state.load());
+		if (s == State::Connecting)
+			return;
+		if (s == State::Receiving ? now - connected_at < 2000000000LL : !finder().lists(conn_name))
+			return; // the frame rate is counted in the second second
+		tell_window = false;
+		if (c.props_until <= now)
+			return;
+		obs_source_t *ref = nullptr;
+		{
+			std::lock_guard<std::mutex> lk(c.out_mx);
+			if (c.src)
+				ref = obs_source_get_ref(c.src);
+		}
+		if (ref) {
+			obs_source_update_properties(ref);
+			obs_source_release(ref);
+		}
+	}
 
 	void set_state(State s) { c.state = static_cast<int>(s); }
 
@@ -1030,6 +1064,7 @@ struct Runner {
 			c.ndi_dropped = static_cast<uint64_t>(dropped.video_frames + dropped.audio_frames);
 			if (c.state == static_cast<int>(State::Receiving) && c.fps_x10 == 0 && !picture_present)
 				set_state(State::NoPicture);
+			tell_window_when_settled(now);
 		}
 	}
 
@@ -1043,6 +1078,10 @@ struct Runner {
 					cur = c.settings;
 					seen_gen = c.gen;
 				}
+			}
+			if (cur.name != asked_name) {
+				asked_name = cur.name;
+				tell_window = !cur.name.empty();
 			}
 			const int64_t now = now_ns();
 			const bool show = c.showing;
@@ -1371,16 +1410,47 @@ std::string state_text(const Cam &c, std::string *html_extra)
 	}
 }
 
-bool refresh_clicked(obs_properties_t *, obs_property_t *, void *data)
+// Writes what the camera does now into the text under the settings.
+void show_status(obs_property_t *info, const Handle *h)
+{
+	std::string html_extra;
+	std::string text = h ? state_text(*h->cam, &html_extra) : std::string();
+	std::string html = detail::html_escape(text);
+	if (!html_extra.empty()) {
+		// the address is in the text already; make it a link
+		const std::string plain = detail::html_escape(kRuntimeUrl);
+		const size_t at = html.rfind(plain);
+		if (at != std::string::npos)
+			html.replace(at, plain.size(), html_extra);
+	}
+	obs_property_set_description(info, html.c_str());
+	const RuntimeState rs = runtime_info().state;
+	const State st = h ? static_cast<State>(h->cam->state.load()) : State::Starting;
+	const bool no_runtime = rs == RuntimeState::Missing || rs == RuntimeState::TooOld || rs == RuntimeState::CannotLoad;
+	obs_property_text_set_info_type(info, no_runtime || st == State::Failed || st == State::Lost ? OBS_TEXT_INFO_WARNING
+												     : OBS_TEXT_INFO_NORMAL);
+}
+
+bool refresh_clicked(obs_properties_t *props, obs_property_t *, void *data)
 {
 	try {
 		auto *h = static_cast<Handle *>(data);
 		if (h)
 			h->cam->props_until = now_ns() + finder_lease_ns();
 		finder().poke();
+		if (obs_property_t *info = obs_properties_get(props, "ntj_info"))
+			show_status(info, h);
 	} catch (...) {
 	}
 	return true; // show the list as it is now; it updates itself when cameras are found
+}
+
+// A camera chosen in a window that has been open for a while: the receive thread tells this window how it answered.
+bool camera_picked(void *data, obs_properties_t *, obs_property_t *, obs_data_t *)
+{
+	if (auto *h = static_cast<Handle *>(data))
+		h->cam->props_until = now_ns() + finder_lease_ns();
+	return false;
 }
 
 obs_properties_t *camera_properties(void *data, void *)
@@ -1409,6 +1479,7 @@ obs_properties_t *camera_properties(void *data, void *)
 			obs_property_list_add_string(list, current.c_str(), current.c_str());
 		for (const std::string &n : names)
 			obs_property_list_add_string(list, n.c_str(), n.c_str());
+		obs_property_set_modified_callback2(list, camera_picked, data);
 		obs_properties_add_button2(props, "ntj_refresh", "Refresh list", refresh_clicked, data);
 
 		obs_properties_add_bool(props, kCameraKeepReady, "Keep ready while hidden (a cut to it shows at once; uses network and processor, untick on a slow PC)");
@@ -1433,21 +1504,8 @@ obs_properties_t *camera_properties(void *data, void *)
 		obs_property_float_set_suffix(gain, " dB");
 		obs_properties_add_bool(props, kHardware, "Ask for hardware decoding");
 
-		std::string html_extra;
-		std::string text = h ? state_text(*h->cam, &html_extra) : std::string();
-		std::string html = detail::html_escape(text);
-		if (!html_extra.empty()) {
-			// the address is in the text already; make it a link
-			const std::string plain = detail::html_escape(kRuntimeUrl);
-			const size_t at = html.rfind(plain);
-			if (at != std::string::npos)
-				html.replace(at, plain.size(), html_extra);
-		}
-		obs_property_t *info = obs_properties_add_text(props, "ntj_info", html.c_str(), OBS_TEXT_INFO);
-		const State st = h ? static_cast<State>(h->cam->state.load()) : State::Starting;
-		const bool no_runtime = rs == RuntimeState::Missing || rs == RuntimeState::TooOld || rs == RuntimeState::CannotLoad;
-		obs_property_text_set_info_type(info, no_runtime || st == State::Failed || st == State::Lost ? OBS_TEXT_INFO_WARNING
-											     : OBS_TEXT_INFO_NORMAL);
+		obs_property_t *info = obs_properties_add_text(props, "ntj_info", "", OBS_TEXT_INFO);
+		show_status(info, h);
 		obs_property_text_set_info_word_wrap(info, true);
 
 		std::string tm = detail::html_escape(kTrademark) + " <a href=\"" + kNdiUrl + "\">" + kNdiUrl + "</a>";

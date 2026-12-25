@@ -1766,6 +1766,45 @@ static void test_plan()
 		CHECK_STR(working_plugin({}), "");
 	}
 
+	// cameras that are received do not hold the measurement back; they are counted and said
+	{
+		Section cameras = sample_section();
+		cameras.plugin = "mcam";
+		cameras.workloads.clear();
+		Workload rx;
+		rx.kind = Kind::Receive;
+		rx.label = "NDI cameras";
+		rx.count = 2;
+		rx.width = 1920;
+		rx.height = 1080;
+		rx.fps = 30;
+		rx.active = true;
+		cameras.workloads.push_back(rx);
+		rx.count = 1;
+		rx.active = false; // off now: not received
+		cameras.workloads.push_back(rx);
+		Model cm = quiet_model();
+		cm.sections = {entry_of(cameras)};
+		CHECK_STR(working_plugin(cm.sections), "");
+		CHECK_STR(refusal_reason(cm), "");
+		CHECK_EQ(receiving_now(cm.sections).pictures, 2);
+		CHECK_STR(receiving_now(cm.sections).plugin, "NTJ MCam");
+		MeasurePlan with = plan_measurement(cm);
+		CHECK_EQ(with.receiving.pictures, 2);
+		CHECK_EQ(with.configs.size(), static_cast<size_t>(1)); // the x264 reference
+		CHECK(contains(receiving_note(with.receiving), "NTJ MCam was receiving cameras meanwhile."));
+		CHECK(contains(receiving_note(with.receiving), "less sure"));
+		CHECK_STR(receiving_note(plan_measurement(quiet_model()).receiving), "");
+		// sending next to receiving still counts as work
+		Workload tx = rx;
+		tx.kind = Kind::Send;
+		tx.active = true;
+		cm.sections[0].section.workloads.push_back(tx);
+		CHECK_STR(refusal_reason(cm), "NTJ MCam is working. Stop it first.");
+		cm.sections[0].ok = false; // a section that cannot be read counts for nothing
+		CHECK_EQ(receiving_now(cm.sections).pictures, 0);
+	}
+
 	// the same setting twice is measured once; other settings are added
 	Section twice = sample_section();
 	twice.workloads.push_back(twice.workloads[0]);

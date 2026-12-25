@@ -1491,6 +1491,71 @@ static void test_finder()
 	finish_fake_step("finder");
 }
 
+static void test_window_status()
+{
+	step("an open properties window: Refresh writes the new status, and a chosen camera draws it again once it answered");
+	detail::timing().finder_lease_ms = 20000; // the window stays "open" for the whole step
+	detail::timing().lost_hold_ms = 500;
+	F.clear_sources();
+	const std::string name = "FAKEHOST (Pick)", other = "FAKEHOST (Pick2)";
+	F.add_source(name.c_str(), nullptr);
+	F.add_source(other.c_str(), nullptr);
+	obs_source_t *src = obs_source_create(kId, "Pick", nullptr, nullptr);
+	std::atomic<int> redraws{0};
+	signal_handler_connect(obs_source_get_signal_handler(src), "update_properties",
+			       [](void *p, calldata_t *) { static_cast<std::atomic<int> *>(p)->fetch_add(1); }, &redraws);
+	obs_properties_t *p = obs_source_properties(src);
+	CHECK(wait_until([&] { return prop_text(src, "ntj_info").find("Choose a camera") != std::string::npos; }, 3000));
+	CHECK(wait_until(
+		[&] {
+			obs_properties_t *pp = obs_source_properties(src);
+			const size_t n = obs_property_list_item_count(obs_properties_get(pp, kCameraName));
+			obs_properties_destroy(pp);
+			return n >= 2;
+		},
+		3000));
+	sleep_ms(300); // the redraws for the list are over
+	obs_properties_destroy(p);
+	p = obs_source_properties(src);
+	auto drawn = [&] { return std::string(obs_property_description(obs_properties_get(p, "ntj_info"))); };
+	CHECK(drawn().find("Choose a camera") != std::string::npos, "'%s'", drawn().c_str());
+
+	Feed feed, feed2;
+	feed.name = name;
+	feed2.name = other;
+	feed.start();
+	feed2.start();
+	int before = redraws;
+	update_settings(src, [&](obs_data_t *d) { obs_data_set_string(d, kCameraName, name.c_str()); });
+	CHECK(wait_until([&] { return redraws > before; }, 5000), "the window was not told about the chosen camera");
+	std::string info = prop_text(src, "ntj_info");
+	CHECK(info.find("Receiving 640x360") != std::string::npos && info.find("at 0.0 fps") == std::string::npos, "'%s'", info.c_str());
+	CHECK(drawn().find("Choose a camera") != std::string::npos, "the properties of before are as they were: '%s'", drawn().c_str());
+	CHECK(obs_property_button_clicked(obs_properties_get(p, "ntj_refresh"), src));
+	CHECK(drawn().find("Receiving 640x360") != std::string::npos, "Refresh left '%s'", drawn().c_str());
+	before = redraws;
+	sleep_ms(1500);
+	CHECK(redraws == before, "drawn again and again: %d", redraws - before);
+
+	update_settings(src, [&](obs_data_t *d) { obs_data_set_string(d, kCameraName, other.c_str()); });
+	CHECK(wait_until([&] { return redraws > before; }, 5000), "no redraw for another camera");
+
+	// a name that is being typed takes the keyboard away from nobody
+	before = redraws;
+	update_settings(src, [](obs_data_t *d) { obs_data_set_string(d, kCameraName, "FAKEHOST (Pi"); });
+	sleep_ms(2500);
+	CHECK(redraws == before, "drawn while a name is typed: %d", redraws - before);
+
+	obs_properties_destroy(p);
+	drop_source(src);
+	feed.stop();
+	feed2.stop();
+	detail::timing().finder_lease_ms = 300;
+	detail::timing().lost_hold_ms = 4000;
+	F.clear_sources();
+	finish_fake_step("window status");
+}
+
 static void test_destroy_and_stop()
 {
 	step("nothing blocks OBS's threads: callbacks return at once while the library is slow");
@@ -2493,6 +2558,8 @@ int main(int argc, char **argv)
 			test_eight_sources();
 		if (want("finder"))
 			test_finder();
+		if (want("status"))
+			test_window_status();
 		if (want("destroy"))
 			test_destroy_and_stop();
 		if (want("leak"))

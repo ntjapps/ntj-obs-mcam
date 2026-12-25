@@ -7,8 +7,8 @@
 //   * The frontend of OBS is a stand-in (tests/fake_frontend.cpp) that keeps the menu entries and "opens" the window.
 //     The test then reads the properties of the window source and presses its buttons, as OBS's window would.
 //
-// scenario "tie": both offer version 1, so NTJ MCam (first in the order) owns the menu entry and serves the window.
-// scenario "newer": the test's copy offers version 2 and owns it.
+// scenario "tie": both offer the same version, so NTJ MCam (first in the order) owns the menu entry and serves the window.
+// scenario "newer": the test's copy offers the next version and owns it.
 //
 // usage: doctor_headless_test <plugin.so> <plugin data dir> <tie|newer> <obs-x264.so> <obs-x264 data dir>
 #include <algorithm>
@@ -387,11 +387,13 @@ int main(int argc, char **argv)
 	char tmpl[] = "/tmp/doctor-test-XXXXXX";
 	g_tmp = mkdtemp(tmpl);
 	setenv("XDG_CONFIG_HOME", (g_tmp + "/config").c_str(), 1);
-	const std::string store = g_tmp + "/config/obs-studio/plugin_config/ntj-doctor/measurements.json";
+	// As a portable OBS: its folder for plugin settings is not the one in the user's profile.
+	const std::string module_config = g_tmp + "/portable/plugin_config";
+	const std::string store = module_config + "/ntj-doctor/measurements.json";
 
 	base_set_log_handler(log_handler, nullptr);
 	step("start libobs with video and audio");
-	CHECK(obs_startup("en-US", nullptr, nullptr));
+	CHECK(obs_startup("en-US", module_config.c_str(), nullptr));
 	Display *dpy = XOpenDisplay(nullptr);
 	CHECK(dpy != nullptr);
 	obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
@@ -428,7 +430,7 @@ int main(int argc, char **argv)
 	proc_handler_add(ph, "void ntj_doctor_section_capture(out string json)", capture_section, nullptr);
 	Provider vertical;
 	vertical.plugin = "vertical";
-	vertical.version = newer ? 2 : 1;
+	vertical.version = newer ? kVersion + 1 : kVersion;
 	vertical.section = vertical_json;
 	CHECK(register_provider(vertical));
 	CHECK(!register_provider(vertical)); // twice is refused
@@ -675,6 +677,7 @@ int main(int argc, char **argv)
 	std::string saved = read_file(store);
 	CHECKM(contains(saved, "\"encoder\":\"x264\"") && contains(saved, "\"preset\":\"ultrafast\"") && contains(saved, "\"width\":320"), saved);
 	CHECK(!contains(saved, g_tmp));
+	CHECK(!std::ifstream(g_tmp + "/config/obs-studio/plugin_config/ntj-doctor/measurements.json").good()); // portable
 
 	step("the measurement is kept for this processor and this OBS version: a new window knows it at once");
 	obs_source_t *again = nullptr;
@@ -753,6 +756,47 @@ int main(int argc, char **argv)
 		CHECK(press(win, "check_again"));
 	}
 
+	step("cameras that are received do not stop a measurement; it says so, and stops when one comes or goes");
+	{
+		Section cameras = parse_section(good_capture_json(), "capture").section;
+		Workload extra = cameras.workloads[0];
+		extra.preset = "superfast"; // two steps, so that the window is drawn between them
+		extra.label = "Camera 2";
+		cameras.workloads.push_back(extra);
+		Workload rx;
+		rx.kind = Kind::Receive;
+		rx.label = "Camera that is kept ready";
+		rx.width = 1280;
+		rx.height = 720;
+		rx.fps = 30;
+		rx.active = true;
+		cameras.workloads.push_back(rx);
+		set_capture(section_to_json(cameras));
+		CHECK(press(win, "check_again"));
+		CHECK(press(win, "measure"));
+		CHECKM(contains(window_text(win), "Measuring, about "), window_text(win));
+		CHECK(wait_until([&] { return contains(window_text(win), "Done in "); }, 30000));
+		CHECKM(contains(window_text(win), "NTJ Capture was receiving cameras meanwhile."), window_text(win));
+		CHECK(wait_until([&] { return threads_named("ntj-doctor") == 0; }, 3000));
+
+		std::string before = read_file(store);
+		CHECK(press(win, "measure"));
+		CHECK(wait_until([&] { return contains(window_text(win), "Step 1 of 2"); }, 3000));
+		cameras.workloads.back().count = 2;
+		set_capture(section_to_json(cameras));
+		CHECK(wait_until(
+			[&] {
+				return contains(window_text(win),
+						"Stopped because a camera started or stopped being received. Nothing was kept.");
+			},
+			8000));
+		CHECK(wait_until([&] { return threads_named("ntj-doctor") == 0; }, 3000));
+		CHECK(read_file(store) == before);
+		CHECK(wait_until([&] { return outputs_now() == outputs_before && encoders_now() == encoders_before; }, 3000));
+		set_capture(good_capture_json());
+		CHECK(press(win, "check_again"));
+	}
+
 	step("pressing Measure twice does not start two");
 	CHECK(press(win, "measure"));
 	CHECK(wait_until([&] { return threads_named("ntj-doctor-meas") >= 1; }, 1000));
@@ -773,6 +817,7 @@ int main(int argc, char **argv)
 	for (const char *secret : {kBaitHost, kBaitKey, kBaitIp, "doctor-test-", g_tmp.c_str()})
 		CHECKM(!contains(report, secret), std::string("the report shows ") + secret);
 	CHECK(contains(window_text(win), "Report saved as report.txt."));
+	CHECK(contains(window_text(win), "the names that you gave to cameras, phones and stream destinations"));
 	CHECK(!contains(window_text(win), g_tmp));
 	// a place that cannot be written
 	rs = obs_data_create();
