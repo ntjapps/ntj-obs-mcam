@@ -145,6 +145,27 @@ std::string status_text(const Status &s);
 // Worth a warning in the log.
 bool is_problem(State s);
 
+// How much came without letting up, for the doctor. Words cost something for the moment in which they change, and a slow
+// fade sends them many times over, but then nothing comes until the next change. Moving pictures go on and on.
+// So the time is cut into pieces of kPieceMs, and what counts is the emptiest of kPieces in a row.
+class Steady {
+public:
+	static constexpr int kPieceMs = 3000, kPieces = 5;
+	void add(int64_t now_ms, size_t bytes, uint64_t pixels); // now_ms never goes back
+	// The most so far; 0 while nothing went on for that long.
+	double pixels_per_second() const { return pixels_ * 1000 / kPieceMs; }
+	int kbps() const { return static_cast<int>(bytes_ * 8 / kPieceMs); }
+
+private:
+	struct Piece {
+		double bytes = 0, pixels = 0;
+	};
+	std::array<Piece, kPieces> done_{}; // the last complete ones, by their number modulo kPieces
+	Piece now_;
+	int64_t number_ = -1; // of now_
+	double bytes_ = 0, pixels_ = 0;
+};
+
 // Before the next try, after this many failures in a row (from 1).
 int pause_ms(int failures);
 

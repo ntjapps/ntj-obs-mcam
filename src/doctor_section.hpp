@@ -72,8 +72,8 @@ struct DoctorPicture {
 	bool connected = false;
 	int width = 0;
 	int height = 0;
-	double pixels_per_second = 0; // unpacked in the busiest second so far
-	int kbps = 0;                 // received in the busiest second so far
+	double pixels_per_second = 0; // unpacked, the most that went on for a while (ntj::net::Steady)
+	int kbps = 0;                 // received, the same
 };
 
 ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,

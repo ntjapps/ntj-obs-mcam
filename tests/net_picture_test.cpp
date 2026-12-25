@@ -2,11 +2,13 @@
 // reader, and the client against tests/fake_sender.hpp.
 //
 //   net_picture_test [<file of tests/make_png_cases.py>]
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <string>
 #include <sys/resource.h>
 
+#include "../src/doctor_section.hpp"
 #include "../src/netpicture/client.hpp"
 #include "check.hpp"
 #include "fake_sender.hpp"
@@ -291,6 +293,38 @@ static void test_png(const char *cases)
 	for (size_t n = 0; n < png.size(); n++)
 		CHECK(!decode(png.substr(0, n), 2, 2, out));
 
+	// Blocks without content cost time and no output: a few are fine, a message full of them is not.
+	{
+		std::string rows("\x78\x01", 2); // from a packer that ends its blocks after each row, and with two empty ones
+		const uint32_t tall = 4096;
+		for (uint32_t y = 0; y < tall; y++) {
+			rows += std::string("\x00\x05\x00\xFA\xFF\x00", 6) + std::string("\x01\x02\x03\xFF", 4);
+			rows += std::string("\x02\x00\x00\x00\xFF\xFF", 6);
+		}
+		rows += std::string("\x01\x00\x00\xFF\xFF", 5);
+		CHECK(decode(kPngSignature + png_head(1, tall) + png_chunk("IDAT", rows) + end, 1, tall, out));
+		CHECK(out.size() == tall * 4 && out[tall * 4 - 2] == 3);
+
+		const std::string bomb = kPngSignature + png_head(4096, 2304) + png_chunk("IDAT", "\x78\x01" + empty_blocks(30000000)) + end;
+		const auto begin = std::chrono::steady_clock::now();
+		CHECK(!decode(bomb, 4096, 2304, out));
+		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+		std::printf("a message of %zu bytes that is full of empty blocks was refused after %ld ms\n", bomb.size(), static_cast<long>(ms));
+		CHECK(ms < 5000); // it was minutes
+	}
+	// It stops when it is asked to.
+	{
+		std::string copy = png;
+		int asked = 0;
+		uint8_t *const at = reinterpret_cast<uint8_t *>(copy.data());
+		CHECK(!decode_png(at, copy.size(), 2, 2, out, [&] { return ++asked == 1; }) && asked == 1);
+		copy = png;
+		asked = 0;
+		CHECK(!decode_png(at, copy.size(), 2, 2, out, [&] { return ++asked == 2; }) && asked == 2);
+		copy = png;
+		CHECK(decode_png(at, copy.size(), 2, 2, out, [] { return false; }));
+	}
+
 	if (!cases) {
 		std::printf("no file of compressed pictures was given; those are not tested\n");
 		return;
@@ -332,6 +366,87 @@ static State state(const Client &c)
 static bool take(Client &c, Part &p)
 {
 	return wait_until([&] { return c.take(p); }, 3000);
+}
+
+// What the doctor hears of words that change and fade, and of moving pictures.
+static void test_steady()
+{
+	struct Seen {
+		size_t workloads;
+		std::string notes;
+		double fps;
+	};
+	// `pictures` a second of w x h, each time for `on` ms, then nothing until `every` ms are over; for two minutes.
+	const auto doctor = [](uint32_t w, uint32_t h, int pictures, int on, int every, size_t size) {
+		Steady steady;
+		for (int64_t start = 12345; start < 12345 + 120000; start += every)
+			for (int i = 0; i * 1000 / pictures < on; i++)
+				steady.add(start + i * 1000 / pictures, size, static_cast<uint64_t>(w) * h);
+		mcam::DoctorPicture p;
+		p.connected = true;
+		p.width = 1920;
+		p.height = 1080;
+		p.pixels_per_second = steady.pixels_per_second();
+		p.kbps = steady.kbps();
+		const auto s = mcam::build_doctor_section({}, "0.1.0", {}, {}, {p});
+		return Seen{s.workloads.size(), s.notes.empty() ? "" : s.notes[0].text, s.workloads.empty() ? 0 : s.workloads[0].fps};
+	};
+	CHECK_EQ(doctor(1400, 250, 30, 500, 5000, 50000).workloads, size_t(0));   // two lines that fade in
+	CHECK_EQ(doctor(1400, 250, 30, 500, 1000, 5000).workloads, size_t(1));    // the same without a rest is moving
+	CHECK_EQ(doctor(1920, 1080, 30, 1000, 5000, 300000).workloads, size_t(0)); // whole pages, a second long
+	CHECK_EQ(doctor(1920, 1080, 1, 1000, 1000, 100000).workloads, size_t(0));  // a page each second
+	CHECK_EQ(doctor(1920, 1080, 30, 9000, 60000, 300000).workloads, size_t(0));
+	const Seen film = doctor(1920, 1080, 30, 1000, 1000, 100000);
+	CHECK(film.workloads == 1 && std::fabs(film.fps - 30) < 0.5 && contains(film.notes, "up to 24 Mbps"));
+	CHECK_EQ(doctor(1920, 1080, 1, 1, 1500, 8000000).workloads, size_t(1)); // few, but large ones, one after the other
+	CHECK(Steady().kbps() == 0 && Steady().pixels_per_second() == 0);
+}
+
+// A picture that waits is not yet what is shown: until it is taken, the caller still has the one from before.
+static void test_client_old_picture()
+{
+	FakeSender sender, other;
+	const auto sends = [](FakeSender &s, uint8_t grey) {
+		s.on_receiver([&s, grey] {
+			s.hello(16, 9);
+			s.filled(1, true, 0, 0, 16, 9, {grey, grey, grey, 255});
+		});
+	};
+	sends(sender, 1);
+	Client client;
+	Part part;
+	client.set_address(sender.address());
+	CHECK(take(client, part) && client.visible() && !client.waiting());
+
+	const auto waits_unseen = [&](uint8_t grey) {
+		CHECK(!client.visible());
+		CHECK(wait_until([&] { return client.waiting(); }, 12000));
+		sleep_ms(100);
+		CHECK(!client.visible());
+		CHECK(client.take(part) && part.pixels[0] == grey && client.visible());
+	};
+	// The sender was away for longer than a picture may stay.
+	sender.stop_listening();
+	CHECK(wait_until([&] { return !client.visible(); }, 3500));
+	sends(sender, 2);
+	CHECK(sender.listen_again());
+	waits_unseen(2);
+	// Another address, and the whole picture asked for anew.
+	sends(other, 3);
+	client.set_address(other.address());
+	waits_unseen(3);
+	client.ask_for_whole();
+	waits_unseen(3);
+	// A short break: the old picture stays until the new one is taken.
+	sends(other, 4);
+	other.drop();
+	CHECK(wait_until([&] { return client.waiting(); }, 3000));
+	CHECK(client.visible() && client.take(part) && part.pixels[0] == 4 && client.visible());
+	// Nobody takes it: the old one does not stay for that.
+	other.drop();
+	CHECK(wait_until([&] { return client.waiting(); }, 3000));
+	sleep_ms(kSilenceMs);
+	CHECK(!client.visible() && client.take(part) && client.visible());
 }
 
 static void test_client()
@@ -513,6 +628,20 @@ static void test_client_leaves_quickly()
 		CHECK(ended_in(c) < 500);
 	}
 	sender.mode = FakeSender::Mode::Good;
+	{
+		// While a hostile picture is unpacked, or was just refused.
+		const std::string bomb = server_frame(2, picture_message(1, true, 0, 0, 4096, 2304,
+			kPngSignature + png_head(4096, 2304) + png_chunk("IDAT", "\x78\x01" + empty_blocks(30000000)) + png_chunk("IEND", "")));
+		sender.on_receiver([&] {
+			sender.hello(4096, 2304);
+			sender.send_raw(bomb);
+		});
+		Client c;
+		c.set_address(sender.address());
+		CHECK(wait_until([&] { return sender.receivers == 1; }, 5000)); // all of it is on its way
+		sleep_ms(50);
+		CHECK(ended_in(c) < 1500);
+	}
 	sender.on_receiver([&] {
 		sender.hello(4, 4);
 		sender.filled(1, true, 0, 0, 4, 4, {});
@@ -564,7 +693,9 @@ int main(int argc, char **argv)
 	test_messages();
 	test_texts();
 	test_png(argc > 1 ? argv[1] : nullptr);
+	test_steady();
 	test_client();
+	test_client_old_picture();
 	test_client_trouble();
 	test_client_leaves_quickly();
 	std::printf("%d checks passed, %d failed\n", check::passes(), check::failures());

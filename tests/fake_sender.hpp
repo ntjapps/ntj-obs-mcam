@@ -3,6 +3,7 @@
 #pragma once
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -147,6 +148,8 @@ public:
 	}
 
 	FakeSender() { listen_again(); }
+	// At the same address as another one, for a second receiver: whoever has none yet takes the next.
+	explicit FakeSender(const FakeSender &beside) : listener_(::dup(beside.listener_)), port_(beside.port_), thread_([this] { serve(); }) {}
 	~FakeSender() { stop_listening(); }
 
 	int port() const { return port_; }
@@ -174,7 +177,8 @@ public:
 		a.sin_family = AF_INET;
 		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		a.sin_port = htons(static_cast<uint16_t>(port_));
-		if (bind(listener_, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0 || listen(listener_, 8) != 0)
+		if (bind(listener_, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0 || listen(listener_, 8) != 0 ||
+		    fcntl(listener_, F_SETFL, O_NONBLOCK) != 0) // two may wait for the same receiver
 			return false;
 		socklen_t n = sizeof(a);
 		getsockname(listener_, reinterpret_cast<sockaddr *>(&a), &n);
@@ -374,5 +378,19 @@ private:
 	std::string request_;
 	std::function<void()> on_receiver_;
 	std::vector<std::string> said_;
-	std::thread thread_;
+	std::thread thread_; // last, for it uses the others
 };
+
+// The start of a deflate block that ends at once: 10 bits, `count` times, and never the last one.
+inline std::string empty_blocks(size_t count)
+{
+	std::string s;
+	uint32_t held = 0;
+	int bits = 0;
+	for (size_t i = 0; i < count; i++) {
+		held |= 2u << bits; // not the last, fixed codes, end of the block
+		for (bits += 10; bits >= 8; bits -= 8, held >>= 8)
+			s += static_cast<char>(held);
+	}
+	return bits ? s + static_cast<char>(held) : s;
+}

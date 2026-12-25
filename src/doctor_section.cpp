@@ -152,8 +152,8 @@ static void add_whip(ntj::doctor::Section &s, const DoctorWhip &whip)
 						  "upload when the server is in the same network."});
 }
 
-// Words that stand still cost nothing, so a picture counts with what its busiest second took, and only when that can
-// load this PC or its network: more than a twentieth of what a 1080p30 camera takes to decode, or more than 5 Mbps.
+// Words cost something only while they change, so a picture counts with what it took without letting up, and only when
+// that can load this PC or its network: more than a twentieth of what a 1080p30 camera takes to decode, or more than 5 Mbps.
 static void add_pictures(ntj::doctor::Section &s, const std::vector<DoctorPicture> &pictures)
 {
 	using namespace ntj::doctor;
@@ -177,7 +177,8 @@ static void add_pictures(ntj::doctor::Section &s, const std::vector<DoctorPictur
 	if (kbps <= 0)
 		return;
 	s.network_down_kbps = s.network_down_kbps.value_or(0) + kbps;
-	s.notes.push_back({Level::Advice, "Network pictures took up to " + mbps(kbps) +
+	s.notes.push_back({Level::Advice, "Network pictures that moved all the time took " +
+						  (kbps < 500 ? "less than 1 Mbps" : "up to " + mbps(kbps)) +
 						  " so far. They are made for words and still pictures; send moving pictures over NDI."});
 }
 

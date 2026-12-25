@@ -203,10 +203,12 @@ void tick(void *data, float)
 {
 	Source &s = of(data);
 	try {
-		Part part;
-		if (s.client.take(part)) {
+		if (s.client.waiting()) {
+			Part part;
+			// Before it is taken: from then on the texture counts as shown, and nobody may draw the old one.
 			obs_enter_graphics();
-			s.incomplete = !put(s, part);
+			if (s.client.take(part))
+				s.incomplete = !put(s, part);
 			if (s.incomplete) { // rather nothing than words that the sender has cleared
 				gs_texture_destroy(s.texture);
 				s.texture = nullptr;
@@ -288,7 +290,7 @@ void destroy(void *data)
 	}
 	if (!s->client.stop()) {
 		pin_module();
-		blog(LOG_WARNING, "[ntj-net-picture] a name lookup is still running; it is left alone");
+		blog(LOG_WARNING, "[ntj-net-picture] a connection did not end in time, most likely while it looks up a name; it is left alone");
 	}
 	obs_enter_graphics();
 #ifdef _WIN32

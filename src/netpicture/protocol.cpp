@@ -353,6 +353,31 @@ std::string shown(uint32_t number)
 	return "{\"shown\":" + std::to_string(number) + "}";
 }
 
+// ------------------------------------------------------------------------------------------------- the load
+
+void Steady::add(int64_t now_ms, size_t bytes, uint64_t pixels)
+{
+	const int64_t number = now_ms / kPieceMs;
+	if (number_ < 0 || number - number_ > kPieces) { // the first, or after a long rest
+		done_ = {};
+		now_ = {};
+		number_ = number;
+	}
+	for (; number_ < number; number_++) {
+		done_[static_cast<size_t>(number_ % kPieces)] = now_;
+		now_ = {};
+		Piece least = done_[0];
+		for (const Piece &p : done_) {
+			least.bytes = std::min(least.bytes, p.bytes);
+			least.pixels = std::min(least.pixels, p.pixels);
+		}
+		bytes_ = std::max(bytes_, least.bytes);
+		pixels_ = std::max(pixels_, least.pixels);
+	}
+	now_.bytes += static_cast<double>(bytes);
+	now_.pixels += static_cast<double>(pixels);
+}
+
 // ------------------------------------------------------------------------------------------------- the state in words
 
 int pause_ms(int failures)

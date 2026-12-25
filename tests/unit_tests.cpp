@@ -1300,7 +1300,7 @@ static void test_doctor_pictures()
 	const auto with = [](const std::vector<DoctorPicture> &all) { return build_doctor_section({}, "0.1.0", DoctorNdi(), DoctorWhip(), all); };
 	CHECK(with({p, p, p}).workloads.empty() && with({p}).network_down_kbps == 0 && with({p}).notes.empty());
 
-	// Moving pictures: with the busiest second, in whole pictures.
+	// Moving pictures: with what went on, in whole pictures.
 	p.pixels_per_second = 1920.0 * 1080 * 10;
 	p.kbps = 30000;
 	const ntj::doctor::Section s = with({p});
@@ -1311,6 +1311,10 @@ static void test_doctor_pictures()
 	CHECK(with({p, p}).network_down_kbps == 60000);
 	// It comes on top of a phone.
 	CHECK(build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0", DoctorNdi(), DoctorWhip(), {p}).network_down_kbps == 40000);
+
+	// Many small changes that hardly take any network.
+	p.kbps = 100;
+	CHECK(has(all_notes(with({p})), "took less than 1 Mbps so far"));
 
 	p.connected = false;
 	CHECK(with({p}).workloads.empty());

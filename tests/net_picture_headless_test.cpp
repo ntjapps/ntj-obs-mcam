@@ -2,7 +2,11 @@
 // tests/fake_sender.hpp. What is drawn is read back from the graphics card (here: Mesa's software renderer) and
 // compared: transparency, shadows, parts, clearing, silence, broken connections, wrong addresses, damaged data.
 //
-// usage: net_picture_headless_test <plugin.so> <plugin data dir>
+// OBS's own filters and transitions are used for the cases in which OBS draws the source into a texture first.
+//
+// usage: net_picture_headless_test <plugin.so> <plugin data dir> <obs-filters.so> <data dir> <obs-transitions.so> <data dir>
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -193,12 +197,44 @@ static void check_light(obs_source_t *source, obs_sceneitem_t *item, enum gs_col
 	g_drawn = scene;
 }
 
+// Another source that keeps OBS's graphics thread busy between its round of video_tick and the drawing, as a real scene
+// does. What the network brings in that time must not be mixed up with what is drawn.
+static std::atomic<int> g_busy_ticks{0};
+static void register_busy_source()
+{
+	obs_source_info info = {};
+	info.id = "test_busy";
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO;
+	info.get_name = [](void *) { return "busy"; };
+	info.create = [](obs_data_t *, obs_source_t *s) -> void * { return s; };
+	info.destroy = [](void *) {};
+	info.get_width = info.get_height = [](void *) { return 0u; };
+	info.video_tick = [](void *, float) {
+		g_busy_ticks++;
+		sleep_ms(15);
+	};
+	obs_register_source(&info);
+}
+// Counts the video frames in which a grey was drawn that is not to be seen any more.
+static std::atomic<int> g_unwanted{-1}, g_unwanted_seen{0}, g_looked{0};
+static void look(void *, uint32_t, uint32_t)
+{
+	const int unwanted = g_unwanted;
+	if (unwanted < 0)
+		return;
+	g_looked++;
+	if (draw_at(5, 5, 1).r == float(unwanted))
+		g_unwanted_seen++;
+}
+
 static std::atomic<int> g_window_updates{0};
 
 int main(int argc, char **argv)
 {
-	if (argc != 3) {
-		std::printf("usage: net_picture_headless_test <plugin.so> <plugin data dir>\n");
+	if (argc != 7) {
+		std::printf("usage: net_picture_headless_test <plugin.so> <plugin data dir> <obs-filters.so> <data dir> "
+			    "<obs-transitions.so> <data dir>\n");
 		return 2;
 	}
 	setenv("NDI_RUNTIME_DIR_V6", "/nonexistent", 1);
@@ -220,6 +256,8 @@ int main(int argc, char **argv)
 	if (check::failures())
 		return 1;
 	CHECK(obs_init_module(module));
+	for (int i = 3; i < 7; i += 2)
+		CHECK(obs_open_module(&module, argv[i], argv[i + 1]) == MODULE_SUCCESS && obs_init_module(module));
 	obs_post_load_modules();
 	CHECK_STR(obs_source_get_display_name("ntj_network_picture"), "NTJ Network Picture (transparent)");
 	CHECK(!(obs_get_source_output_flags("ntj_network_picture") & OBS_SOURCE_SRGB));
@@ -268,6 +306,85 @@ int main(int argc, char **argv)
 	const obs_sceneitem_crop no_crop = {};
 	obs_sceneitem_set_crop(item, &no_crop);
 	obs_sceneitem_set_blending_method(item, OBS_BLEND_METHOD_DEFAULT);
+
+	step("other ways in which OBS draws it into a texture first: a filter, a scene in a scene, a show transition");
+	{
+		// As light by default, as the README says, and by the numbers with 'SRGB Off'. Solid colours are right in both.
+		const auto mixes = [&](obs_sceneitem_t *of, uint32_t left, const char *what) {
+			for (const bool off : {false, true}) {
+				obs_sceneitem_set_blending_method(of, off ? OBS_BLEND_METHOD_SRGB_OFF : OBS_BLEND_METHOD_DEFAULT);
+				const Drawn shadow = draw_at(30 - left, 5, 1), edge = draw_at(50 - left, 5, 1);
+				std::printf("    %s%s: shadow %.0f, edge %.0f\n", what, off ? ", SRGB Off" : "", double(shadow.r), double(edge.r));
+				if (off)
+					CHECK(is(shadow, 127, 127, 127) && is(edge, 255, 255, 255));
+				else
+					CHECK(shadow.r >= 186 && shadow.r <= 189);
+				CHECK(is(draw_at(70 - left, 5, 1), 200, 100, 50) && is(draw_at(10 - left, 5, 1), 255, 255, 255));
+			}
+			obs_sceneitem_set_blending_method(of, OBS_BLEND_METHOD_DEFAULT);
+			CHECK(is(draw_at(70 - left, 5, 1), 200, 100, 50));
+		};
+		obs_sceneitem_set_crop(item, &crop);
+		mixes(item, 5, "crop");
+		obs_sceneitem_set_crop(item, &no_crop);
+
+		obs_data_t *settings = obs_data_create();
+		obs_data_set_int(settings, "left", 5);
+		obs_source_t *filter = obs_source_create_private("crop_filter", "filter", settings);
+		obs_data_release(settings);
+		CHECK(filter != nullptr);
+		obs_source_filter_add(words, filter);
+		CHECK(wait_until([&] { return obs_source_get_width(words) == 315; }, 1000));
+		mixes(item, 5, "filter");
+		obs_source_filter_remove(words, filter);
+		obs_source_release(filter);
+		CHECK(wait_until([&] { return obs_source_get_width(words) == 320; }, 1000));
+		CHECK(is(draw_at(30, 5, 1), 127, 127, 127));
+
+		obs_scene_t *outer = obs_scene_create("outer");
+		obs_sceneitem_t *inner = obs_scene_add(outer, g_drawn);
+		obs_source_t *const before = g_drawn;
+		g_drawn = obs_scene_get_source(outer);
+		mixes(inner, 0, "scene in a scene");
+		g_drawn = before;
+		obs_sceneitem_remove(inner);
+		obs_source_remove(obs_scene_get_source(outer));
+		obs_scene_release(outer);
+
+		obs_source_t *fade = obs_source_create_private("fade_transition", "fade", nullptr);
+		CHECK(fade != nullptr);
+		obs_sceneitem_set_transition(item, true, fade);
+		obs_sceneitem_set_transition_duration(item, true, 1500);
+		for (const bool off : {false, true}) {
+			obs_sceneitem_set_blending_method(item, off ? OBS_BLEND_METHOD_SRGB_OFF : OBS_BLEND_METHOD_DEFAULT);
+			obs_sceneitem_set_visible(item, false);
+			CHECK(empty());
+			obs_sceneitem_set_visible(item, true);
+			float shadow = 255, solid = 255;
+			int late = 0;
+			const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+			while (std::chrono::steady_clock::now() < until) {
+				obs_enter_graphics(); // nothing moves meanwhile
+				const float at = obs_transition_get_time(fade);
+				if (at > 0.9f && at < 1) {
+					late++;
+					shadow = std::min(shadow, draw_at(30, 5, 1).r);
+					solid = std::min(solid, draw_at(70, 5, 1).r);
+				}
+				obs_leave_graphics();
+				if (at >= 1 && late)
+					break;
+				sleep_ms(5);
+			}
+			std::printf("    show transition%s, near its end: shadow %.0f, solid %.0f\n", off ? ", SRGB Off" : "", double(shadow), double(solid));
+			CHECK(late > 0 && solid >= 199 && solid <= 212);
+			CHECK(off ? shadow < 150 : shadow > 180);
+			CHECK(wait_until([] { return is(draw_at(30, 5, 1), 127, 127, 127); }, 1000)); // and after it
+		}
+		obs_sceneitem_set_blending_method(item, OBS_BLEND_METHOD_DEFAULT);
+		obs_sceneitem_set_transition(item, true, nullptr);
+		obs_source_release(fade);
+	}
 
 	step("10-bit and HDR canvases mix light: right colours, no dark rim, the brightness that OBS gives white");
 	CHECK(set_canvas(VIDEO_FORMAT_P010, VIDEO_CS_709));
@@ -342,6 +459,55 @@ int main(int argc, char **argv)
 	}, 3000));
 	CHECK(!gap);
 
+	step("a copy of the source is the same source: no second connection");
+	{
+		const int taken = sender.connections;
+		obs_source_t *copy = obs_source_duplicate(words, "copy", false);
+		CHECK(copy == words);
+		obs_source_release(copy);
+		obs_scene_t *scenes_copy = obs_scene_duplicate(scene, "copy of the scene", OBS_SCENE_DUP_COPY);
+		CHECK(obs_scene_find_source(scenes_copy, "words") != nullptr);
+		FakeSender beside(sender); // would take another connection
+		sleep_ms(500);
+		CHECK(beside.connections == 0 && sender.connections == taken);
+		obs_source_remove(obs_scene_get_source(scenes_copy));
+		obs_scene_release(scenes_copy);
+		CHECK(is(draw_at(5, 5, 1), 4, 5, 6));
+	}
+
+	step("two sources with one address, the second one loaded from a saved scene collection");
+	{
+		FakeSender beside(sender);
+		beside.on_receiver([&] {
+			beside.hello(160, 90);
+			beside.filled(1, true, 0, 0, 160, 90, {40, 50, 60, 255});
+		});
+		obs_data_t *saved = obs_save_source(words);
+		obs_data_set_string(saved, "name", "words again");
+		obs_data_erase(saved, "uuid");
+		obs_source_t *again = obs_load_source(saved);
+		obs_data_release(saved);
+		CHECK(again && again != words && obs_source_get_width(again) == 160);
+		CHECK(wait_until([&] { return beside.was_shown(1); }, 3000));
+		obs_source_t *const before = g_drawn;
+		const auto drawn = [&](obs_source_t *s) {
+			g_drawn = s;
+			const Drawn d = draw_at(5, 5, 1);
+			g_drawn = before;
+			return d;
+		};
+		CHECK(is(drawn(words), 4, 5, 6) && is(drawn(again), 40, 50, 60));
+		CHECK(beside.filled(2, false, 0, 0, 160, 90, {}));
+		CHECK(wait_until([&] { return beside.was_shown(2); }, 1000));
+		CHECK(is(drawn(words), 4, 5, 6) && is(drawn(again), 255, 255, 255));
+		// One goes, the other one stays.
+		obs_source_release(again);
+		obs_wait_for_destroy_queue();
+		CHECK(wait_until([&] { return !beside.connected; }, 1000));
+		sleep_ms(300);
+		CHECK(sender.connected && is(drawn(words), 4, 5, 6));
+	}
+
 	step("silence: transparent after 3 seconds, and back when the sender is");
 	sender.signs = false;
 	sleep_ms(2300);
@@ -415,6 +581,33 @@ int main(int argc, char **argv)
 	CHECK(wait_until([&] { return sender.was_shown(90); }, 8000));
 	CHECK(is(draw_at(5, 5, 1), 90, 0, 0));
 	CHECK(says(words, "pictures a second"));
+
+	step("a picture that comes back: not one frame of the old one, however the network and the drawing meet");
+	{
+		register_busy_source();
+		obs_source_t *busy = obs_source_create_private("test_busy", "busy", nullptr);
+		obs_add_main_render_callback(look, nullptr);
+		uint8_t grey = 90; // is shown now
+		for (int round = 0; round < 40; round++) {
+			set_address(words, "");
+			CHECK(becomes_empty(1000));
+			g_unwanted = grey;
+			grey = grey == 100 ? 110 : 100;
+			sender.on_receiver([&sender, grey, round] {
+				sleep_ms(round * 7 % 33); // at another moment of the frame each time
+				sender.hello(160, 90);
+				sender.filled(1, true, 0, 0, 160, 90, {grey, grey, grey, 255});
+			});
+			set_address(words, sender.address());
+			CHECK(wait_until([&] { return draw_at(5, 5, 1).r == grey; }, 3000));
+			g_unwanted = -1;
+		}
+		obs_remove_main_render_callback(look, nullptr);
+		obs_source_release(busy);
+		std::printf("    looked at %d frames\n", g_looked.load());
+		CHECK(g_looked > 40 && g_busy_ticks > 40);
+		CHECK_EQ(g_unwanted_seen.load(), 0);
+	}
 
 	step("removed while it connects, and while a picture is on its way");
 	const auto released_in = [](obs_source_t *s) {

@@ -50,13 +50,12 @@ struct Client::Shared {
 	struct Arrived {
 		int64_t at;
 		size_t bytes;
-		uint64_t pixels;
 	};
 	std::deque<Arrived> arrived; // over kRateMs; no more than the video frames of that time
-	double peak_pixels = 0;
-	int peak_kbps = 0;
+	Steady steady;
 
-	// When data came last over the connection that brought the picture. 0: there is no picture.
+	// When data came last over the connection that brought the picture that was taken. 0: it is not to be shown.
+	// Only take() makes it more than 0: until then the caller still has the picture from before.
 	std::atomic<int64_t> alive{0};
 	std::atomic<uint64_t> size{0}; // width << 32 | height
 };
@@ -267,7 +266,7 @@ private:
 			return State::Damaged;
 		const size_t bytes = payload.size();
 		Part part;
-		if (!decode_png(payload.data() + kPictureHead, bytes - kPictureHead, head.width, head.height, part.pixels))
+		if (!decode_png(payload.data() + kPictureHead, bytes - kPictureHead, head.width, head.height, part.pixels, interrupted_))
 			return State::Damaged;
 		const uint64_t pixels = static_cast<uint64_t>(head.width) * head.height;
 		part.picture_width = hello_.width;
@@ -286,8 +285,6 @@ private:
 			if (interrupted_())
 				return State::Lost;
 			s_.part = std::move(part);
-			s_.alive = done;
-			picture_is_ours_ = true;
 			s_.status.state = State::Receiving;
 			count(done, bytes, pixels);
 			if (begun - since > kSlowMs)
@@ -298,6 +295,7 @@ private:
 			s_.cv.wait(lk, [&] { return !s_.part || interrupted_(); });
 			if (interrupted_())
 				return State::Lost;
+			picture_is_ours_ = true;
 		}
 		if (!send(Op::Text, shown(head.number)))
 			return State::Lost;
@@ -319,18 +317,10 @@ private:
 
 	void count(int64_t now, size_t bytes, uint64_t pixels) // under the mutex
 	{
-		s_.arrived.push_back({now, bytes, pixels});
+		s_.arrived.push_back({now, bytes});
 		while (now - s_.arrived.front().at > kRateMs)
 			s_.arrived.pop_front();
-		double second_bytes = 0, second_pixels = 0;
-		for (const Shared::Arrived &a : s_.arrived) {
-			if (now - a.at < 1000) {
-				second_bytes += static_cast<double>(a.bytes);
-				second_pixels += static_cast<double>(a.pixels);
-			}
-		}
-		s_.peak_kbps = std::max(s_.peak_kbps, static_cast<int>(second_bytes * 8 / 1000));
-		s_.peak_pixels = std::max(s_.peak_pixels, second_pixels);
+		s_.steady.add(now, bytes, pixels);
 	}
 
 	Shared &s_;
@@ -422,8 +412,7 @@ void Client::set_address(const std::string &address)
 	shared_->status.state = State::Connecting;
 	shared_->slow_network_until = shared_->slow_pc_until = 0;
 	shared_->arrived.clear();
-	shared_->peak_pixels = 0;
-	shared_->peak_kbps = 0;
+	shared_->steady = Steady();
 	shared_->part.reset();
 	shared_->alive = 0;
 	shared_->generation++;
@@ -446,8 +435,15 @@ bool Client::take(Part &out)
 		return false;
 	out = std::move(*shared_->part);
 	shared_->part.reset();
+	shared_->alive = now_ms();
 	shared_->cv.notify_all();
 	return true;
+}
+
+bool Client::waiting() const
+{
+	std::lock_guard<std::mutex> lk(shared_->m);
+	return shared_->part.has_value();
 }
 
 bool Client::visible() const
@@ -490,8 +486,8 @@ Load Client::load() const
 	l.connected = shared_->status.state == State::Receiving || shared_->status.state == State::Waiting;
 	l.width = shared_->status.width;
 	l.height = shared_->status.height;
-	l.pixels_per_second = shared_->peak_pixels;
-	l.kbps = shared_->peak_kbps;
+	l.pixels_per_second = shared_->steady.pixels_per_second();
+	l.kbps = shared_->steady.kbps();
 	return l;
 }
 

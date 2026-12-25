@@ -69,7 +69,9 @@ echo "== network picture with transparency in a real libobs, against a sender wr
 timeout 240 xvfb-run -a -s "-screen 0 1280x720x24" \
   "$work/build/net_picture_headless_test" \
   /out/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so \
-  /out/linux/ntj-obs-mcam/data
+  /out/linux/ntj-obs-mcam/data \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-filters.so /usr/share/obs/obs-plugins/obs-filters \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-transitions.so /usr/share/obs/obs-plugins/obs-transitions
 
 # The doctor: the plugin and a second copy of the doctor module (the test's, playing NTJ Vertical) in a real libobs,
 # with a stand-in for OBS's window. Once with the same version in both, once with the test's copy newer.

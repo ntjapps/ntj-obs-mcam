@@ -166,9 +166,30 @@ struct Codes {
 	Huffman literals, distances;
 };
 
+// The codes of the blocks that bring none of their own.
+const Codes &fixed_codes()
+{
+	static const Codes codes = [] {
+		Codes c;
+		uint8_t lengths[288];
+		for (int i = 0; i < 288; i++)
+			lengths[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+		c.literals.build(lengths, 288);
+		// 30 and 31 are not used, but without them the code would not be complete.
+		std::memset(lengths, 5, 32);
+		c.distances.build(lengths, 32);
+		return c;
+	}();
+	return codes;
+}
+
+// A block may be empty and only 10 bits long, but costs time to begin. So a small message could keep a processor busy
+// for minutes. Packers put many KB into a block; there is room for one that ends four blocks with each row.
+constexpr size_t kBlocks = 4 * 4096, kBytesPerBlock = 1024;
+
 } // namespace
 
-bool inflate_exact(const uint8_t *data, size_t size, uint8_t *out, size_t out_size)
+bool inflate_exact(const uint8_t *data, size_t size, uint8_t *out, size_t out_size, const std::function<bool()> &interrupted)
 {
 	// The zlib head: method 8, window of at most 32 KB, no dictionary. The check sum behind the data is not looked at:
 	// the PNG chunks around it have their own.
@@ -177,8 +198,11 @@ bool inflate_exact(const uint8_t *data, size_t size, uint8_t *out, size_t out_si
 	Bits in{data + 2, data + size};
 	uint8_t *at = out;
 	uint8_t *const out_end = out + out_size;
-	Codes codes;
+	Codes own;
+	size_t blocks_left = kBlocks + out_size / kBytesPerBlock;
 	for (bool last = false; !last;) {
+		if (!blocks_left-- || (interrupted && interrupted()))
+			return false;
 		in.fill();
 		last = in.take(1);
 		const unsigned type = in.take(2);
@@ -203,17 +227,9 @@ bool inflate_exact(const uint8_t *data, size_t size, uint8_t *out, size_t out_si
 		}
 		if (type == 3)
 			return false;
-		if (type == 1) {
-			uint8_t lengths[288];
-			for (int i = 0; i < 288; i++)
-				lengths[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
-			codes.literals.build(lengths, 288);
-			// 30 and 31 are not used, but without them the code would not be complete.
-			std::memset(lengths, 5, 32);
-			codes.distances.build(lengths, 32);
-		} else if (!read_codes(in, codes.literals, codes.distances)) {
+		if (type == 2 && !read_codes(in, own.literals, own.distances))
 			return false;
-		}
+		const Codes &codes = type == 1 ? fixed_codes() : own;
 		for (;;) {
 			in.fill(); // enough for a length and a distance with all their extra bits: 48
 			if (in.exhausted())
@@ -320,7 +336,8 @@ bool unfilter(int filter, const uint8_t *in, uint8_t *row, const uint8_t *above,
 
 } // namespace
 
-bool decode_png(uint8_t *data, size_t size, uint32_t width, uint32_t height, std::vector<uint8_t> &out)
+bool decode_png(uint8_t *data, size_t size, uint32_t width, uint32_t height, std::vector<uint8_t> &out,
+		const std::function<bool()> &interrupted)
 {
 	static constexpr uint8_t kSignature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
 	if (size < 8 || std::memcmp(data, kSignature, 8) != 0)
@@ -371,12 +388,14 @@ bool decode_png(uint8_t *data, size_t size, uint32_t width, uint32_t height, std
 	out.resize((stride + 1) * height);
 	// Three bytes a pixel are unpacked to the end of the memory, so that rows of four never reach the ones to come.
 	uint8_t *const raw = out.data() + out.size() - (in_stride + 1) * height;
-	if (!inflate_exact(data + packed, packed_size, raw, (in_stride + 1) * height))
+	if (!inflate_exact(data + packed, packed_size, raw, (in_stride + 1) * height, interrupted))
 		return false;
 	std::vector<uint8_t> above3;
 	if (bpp == 3)
 		above3.resize(in_stride);
 	for (uint32_t y = 0; y < height; y++) {
+		if (y % 64 == 0 && interrupted && interrupted())
+			return false;
 		const uint8_t *in = raw + (in_stride + 1) * y;
 		uint8_t *const row = out.data() + stride * y;
 		const int filter = *in++;

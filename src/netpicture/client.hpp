@@ -19,7 +19,7 @@ struct Part {
 	std::vector<uint8_t> pixels; // red, green, blue, alpha without gaps; the colours are multiplied by the alpha
 };
 
-struct Load { // the busiest second since the address was set
+struct Load { // the most that went on for a while since the address was set, see Steady
 	bool connected = false;
 	uint32_t width = 0, height = 0;
 	double pixels_per_second = 0;
@@ -42,8 +42,11 @@ public:
 	// The next part, if there is one. Never waits for the network or for decoding. The sender is told that the part
 	// is shown when it has been taken, and no further one is unpacked before, so at most one waits here.
 	bool take(Part &out);
-	// Whether what was taken is still to be shown: false when nothing came for kSilenceMs over the connection that
-	// brought it, and after another address.
+	// Whether take() would give one.
+	bool waiting() const;
+	// Whether what was taken last is to be shown: false when nothing came for kSilenceMs over the connection that
+	// brought it, and after another address. Then a later picture must be taken first: one that only waits is not
+	// what the caller has.
 	bool visible() const;
 	// The size the sender told last; 0 before.
 	void size(uint32_t &width, uint32_t &height) const;

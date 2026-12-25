@@ -67,6 +67,8 @@ How the sender means its colours: mixed by the numbers, as drawing programs do (
 
 Neither side of a picture is over 4096, and it has at most 4096 x 2304 pixels. A picture message is not larger than the head, plus the uncompressed pixels, plus what PNG needs around them. A receiver ends the connection when more is announced, before it takes memory for it.
 
+The packed data of a PNG may consist of many blocks, but this plugin refuses it as damaged above 16384 blocks plus one for each 1024 unpacked bytes. No packer comes near that; a message full of empty blocks would only cost time.
+
 ## From the receiver
 
 | Message | When |
@@ -90,6 +92,7 @@ No message from the receiver is over 4096 bytes.
 |---|---|
 | Pauses between tries | 0.5, 1, 2, 4, 7, then 10 seconds. After a connection that went well for 3 seconds they start again at the shortest. |
 | Waiting | 5 seconds for the connection, 5 for the answer, 5 for the first `hello` |
+| Old pictures | A picture that was cleared by silence, or that belongs to another address, is never drawn again. The new one counts as shown only when it is on the graphics card. |
 | Damaged data | Ends the connection, so that a whole picture comes. This is anything that cannot be read, lies outside the picture, is larger than allowed, or is a part before a whole picture. |
 | `shown` | When OBS has taken the picture, at most one for each picture that OBS makes. Also while no scene shows the source, see below. |
 | Memory for each source | One message, one unpacked picture that waits, and on the graphics card the picture and a part of it. At 1920x1080 that is about 8 MB each, at most. |
