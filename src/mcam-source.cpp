@@ -54,9 +54,7 @@ struct McamSource {
 	std::string logged_status;
 	int64_t ndi_dark_since_ms = 0; // the phone sends NDI, but its picture has not come yet
 
-	// Guarded by g_sources_lock: which phone, and what OBS does with this source.
-	std::string phone_key;
-	mcam::Tally tally = mcam::Tally::Off;
+	std::string phone_key; // which phone; guarded by g_sources_lock
 };
 
 // Every source that exists, so that the doctor can ask each one. Costs nothing while the doctor is closed.
@@ -300,6 +298,28 @@ void set_preview_scene(obs_source_t *scene)
 	obs_weak_source_release(old);
 }
 
+struct Search {
+	obs_source_t *wanted;
+	bool found;
+};
+
+// Visible items only, also inside groups and scenes in the scene. Not obs_source_enum_active_tree: OBS brings its list
+// of active items up to date only while the scene gives sound, so an item hidden in the preview would stay in it.
+bool search_item(obs_scene_t *, obs_sceneitem_t *item, void *param)
+{
+	auto *search = static_cast<Search *>(param);
+	if (!obs_sceneitem_visible(item))
+		return true;
+	obs_source_t *source = obs_sceneitem_get_source(item);
+	if (source == search->wanted)
+		search->found = true;
+	else if (obs_sceneitem_is_group(item))
+		obs_sceneitem_group_enum_items(item, search_item, param);
+	else if (obs_scene_t *inner = obs_scene_from_source(source))
+		obs_scene_enum_items(inner, search_item, param);
+	return !search->found;
+}
+
 bool in_preview_scene(obs_source_t *source)
 {
 	obs_source_t *scene;
@@ -309,18 +329,8 @@ bool in_preview_scene(obs_source_t *source)
 	}
 	if (!scene)
 		return false;
-	struct Search {
-		obs_source_t *wanted;
-		bool found;
-	} search = {source, false};
-	// Visible items only, also inside groups and scenes in the scene.
-	obs_source_enum_active_tree(
-		scene,
-		[](obs_source_t *, obs_source_t *child, void *param) {
-			auto *s = static_cast<Search *>(param);
-			s->found = s->found || child == s->wanted;
-		},
-		&search);
+	Search search = {source, false};
+	obs_scene_enum_items(obs_scene_from_source(scene), search_item, &search);
 	obs_source_release(scene);
 	return search.found;
 }
@@ -335,22 +345,34 @@ mcam::Tally tally_of(obs_source_t *source)
 }
 
 // Two sources can show the same phone. Each tells it the highest of both, or the phone would hear "on air" and "off"
-// in turn.
-void update_tally(McamSource *s, const std::string &address)
+// in turn. The others are looked at now, not as they were at their last step: a cut from one to the other is no "off".
+void update_tally(McamSource *s, const mcam::Snapshot &snap)
 {
-	const mcam::Tally own = tally_of(s->self);
-	const auto parsed = mcam::parse_address(address);
-	mcam::Tally highest = own;
+	auto phone = mcam::parse_address(snap.settings.address);
+	if (phone && !phone->is_ip() && !snap.obs.resolved_ip.empty())
+		phone->host = snap.obs.resolved_ip; // one source may have the phone's name and the other its address
+	std::vector<obs_source_t *> others;
 	{
 		std::lock_guard<std::mutex> lk(g_sources_lock);
-		s->tally = own;
-		s->phone_key = parsed ? parsed->authority() : std::string();
+		s->phone_key = phone ? phone->authority() : std::string();
 		for (const McamSource *o : g_sources) {
-			if (!s->phone_key.empty() && o->phone_key == s->phone_key)
-				highest = std::max(highest, o->tally);
+			if (o == s || s->phone_key.empty() || o->phone_key != s->phone_key)
+				continue;
+			if (obs_source_t *ref = obs_source_get_ref(o->self))
+				others.push_back(ref);
 		}
 	}
+	mcam::Tally highest = tally_of(s->self);
+	for (obs_source_t *o : others) {
+		highest = std::max(highest, tally_of(o));
+		obs_source_release(o);
+	}
 	s->poller->set_tally(highest);
+	// NDI tells the phone by itself, from the camera inside this source; it must not say something else.
+	for (obs_source_t *child : {s->current, s->pending}) {
+		if (child)
+			ntj::ndi::camera_set_preview(child, highest != mcam::Tally::Off);
+	}
 }
 
 void mcam_tick(void *data, float)
@@ -362,7 +384,7 @@ void mcam_tick(void *data, float)
 	s->last_step_ms = now;
 
 	mcam::Snapshot snap = s->poller->snapshot();
-	update_tally(s, snap.settings.address);
+	update_tally(s, snap);
 	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
 	std::string status = d.phone_name.empty() ? d.status : d.phone_name + ": " + d.status;
 	status += ndi_problem(s, d, now);

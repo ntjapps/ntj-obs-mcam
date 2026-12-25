@@ -36,4 +36,8 @@ struct CameraStats {
 // Of a source of type kCameraId; empty for others. Any thread, never waits for the network.
 CameraStats camera_stats(obs_source_t *source);
 
+// For a camera inside another source, which knows better than "somebody shows it" whether it is in the preview. From
+// then on only this counts for the camera's PREVIEW. Any thread; does nothing for other sources.
+void camera_set_preview(obs_source_t *source, bool preview);
+
 } // namespace ntj::ndi

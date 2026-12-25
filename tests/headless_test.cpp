@@ -511,14 +511,27 @@ int main(int argc, char **argv)
 		CHECK(becomes("off"), "hidden in the preview: told '%s'", told().c_str());
 		obs_sceneitem_set_visible(item, true);
 		CHECK(becomes("preview"), "told '%s'", told().c_str());
+
+		// Inside another scene, which is in a group.
+		obs_scene_t *outer = obs_scene_create_private("Outer");
+		obs_sceneitem_t *nested = obs_scene_add(outer, scene_src);
+		obs_sceneitem_t *group = obs_scene_insert_group(outer, "Group", &nested, 1);
+		CHECK(group != nullptr);
+		fake_set_preview(obs_scene_get_source(outer));
+		fake_fire_event(OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED);
+		obs_sceneitem_set_visible(group, false);
+		CHECK(becomes("off"), "in a hidden group: told '%s'", told().c_str());
+		obs_sceneitem_set_visible(group, true);
+		CHECK(becomes("preview"), "in a group: told '%s'", told().c_str());
 		fake_set_preview(nullptr);
 		fake_fire_event(OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED);
 		CHECK(becomes("off"), "without Studio Mode: told '%s'", told().c_str());
 		obs_source_dec_showing(src);
+		obs_scene_release(outer);
 
-		// The same phone in a second source, typed without its port only when that is 8080: here with the same one.
+		// The same phone in a second source, there typed as a name.
 		obs_data_t *same = obs_data_create();
-		obs_data_set_string(same, "host", phone_addr.c_str());
+		obs_data_set_string(same, "host", ("localhost:" + std::to_string(g_phone_port)).c_str());
 		obs_data_set_int(same, "srt_port", 9999);
 		obs_source_t *twin = obs_source_create("ntj_mcam_source", "Twin", same, nullptr);
 		obs_data_release(same);
@@ -620,6 +633,22 @@ int main(int argc, char **argv)
 		NdiCamera camera(ndi_phone);
 		CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 3000), "status '%s'", status_of(src).c_str());
 		CHECK(wait_until([] { return g_peak > 0.2f; }, 4000), "no sound from the NDI camera, peak %f", (double)g_peak.load());
+
+		step("NDI's own tally says the same: shown by something else is not PREVIEW");
+		{
+			auto tally = [&] {
+				FakeNdiRecvInfo ri = {};
+				fake_ndi_receiver_info(fake_ndi_receiver_find(ndi_phone), &ri);
+				return ri.tally_program * 2 + ri.tally_preview;
+			};
+			CHECK(wait_until([&] { return tally() == 3; }, 2000), "on air: %d", tally());
+			obs_source_inc_showing(src);
+			obs_set_output_source(0, nullptr);
+			CHECK(wait_until([&] { return tally() == 0; }, 2000), "only shown: %d", tally());
+			obs_set_output_source(0, src);
+			obs_source_dec_showing(src);
+			CHECK(wait_until([&] { return tally() == 3; }, 2000), "on air again: %d", tally());
+		}
 
 		step("from NDI to SRT and back: the old picture stays until the new one is there");
 		m = mark();
