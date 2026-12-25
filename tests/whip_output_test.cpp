@@ -19,6 +19,7 @@
 #include <util/bmem.h>
 #include <util/platform.h>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -52,6 +53,7 @@ obs_source_t *fake_window_source(void);
 void fake_close_window(void);
 void fake_fire_event(int event);
 size_t fake_event_callbacks(void);
+void fake_on_reset_video(void (*fn)(void));
 }
 
 using namespace ntj::whip;
@@ -176,6 +178,14 @@ long long stat(const char *name)
 	return v;
 }
 
+std::string server_text(const char *name)
+{
+	obs_data_t *d = obs_data_create_from_json(server("/__stats", "{}").c_str());
+	const std::string v = d ? obs_data_get_string(d, name) : "";
+	obs_data_release(d);
+	return v;
+}
+
 // ---- the encoder "on the graphics card"
 std::atomic<bool> g_card_free{false};
 std::atomic<int> g_card_asked{0};
@@ -242,6 +252,7 @@ void register_stand_in_service()
 struct Seen {
 	std::atomic<int> packets{0}, keys{0}, keys_without_headers{0}, reordered{0}, late_keys{0};
 	std::atomic<int64_t> last_key_ms{-1};
+	std::atomic<int> profile{0}; // profile_idc of the last sequence header: 100 is High, 244 High 4:4:4
 	void clear()
 	{
 		packets = keys = keys_without_headers = reordered = late_keys = 0;
@@ -249,6 +260,7 @@ struct Seen {
 	}
 } g_seen;
 std::atomic<obs_output_t *> g_fake_output{nullptr};
+std::atomic<int> g_goodbye_ms{0}; // how long the goodbye takes, as with a server that is gone
 
 struct FakeOutput {
 	obs_output_t *output;
@@ -287,7 +299,10 @@ struct FakeOutput {
 				while (nal < end && !*(nal++)) {
 				}
 				if (nal < end) {
-					sps |= (*nal & 31) == 7;
+					if ((*nal & 31) == 7 && nal + 1 < end) {
+						sps = true;
+						g_seen.profile = nal[1];
+					}
 					pps |= (*nal & 31) == 8;
 				}
 				nal = obs_avc_find_startcode(nal, end);
@@ -321,6 +336,7 @@ void register_stand_in_output()
 	};
 	o.destroy = [](void *p) {
 		g_fake_output = nullptr;
+		std::this_thread::sleep_for(std::chrono::milliseconds(g_goodbye_ms));
 		delete static_cast<FakeOutput *>(p);
 	};
 	o.start = [](void *p) {
@@ -382,7 +398,7 @@ void register_painter()
 	obs_register_source(&info);
 }
 
-int reset_video(uint32_t w, uint32_t h)
+int reset_video(uint32_t w, uint32_t h, enum video_format format = VIDEO_FORMAT_NV12)
 {
 	obs_video_info ovi = {};
 	ovi.graphics_module = "libobs-opengl";
@@ -390,7 +406,7 @@ int reset_video(uint32_t w, uint32_t h)
 	ovi.fps_den = 1;
 	ovi.base_width = ovi.output_width = w;
 	ovi.base_height = ovi.output_height = h;
-	ovi.output_format = VIDEO_FORMAT_NV12;
+	ovi.output_format = format;
 	ovi.gpu_conversion = true;
 	ovi.colorspace = VIDEO_CS_709;
 	ovi.range = VIDEO_RANGE_PARTIAL;
@@ -525,6 +541,73 @@ void press_use()
 	obs_properties_destroy(props);
 }
 
+// Opens the window as OBS does (OBSBasicProperties.cpp): it keeps a copy of the settings before it asks for the properties.
+obs_data_t *g_old_settings = nullptr;
+
+void open_window()
+{
+	for (size_t i = 0; i < fake_menu_count(); i++)
+		if (std::strcmp(fake_menu_name(i), "Send program by WHIP") == 0)
+			fake_menu_click(i);
+	g_win = fake_window_source();
+	CHECK(g_win != nullptr);
+	if (!g_win)
+		std::exit(1);
+	g_old_settings = obs_data_create();
+	obs_data_t *d = obs_source_get_settings(g_win);
+	obs_data_apply(g_old_settings, d);
+	obs_data_release(d);
+	state();
+}
+
+// True when X would ask whether the changes shall be kept.
+bool x_asks()
+{
+	obs_data_t *d = obs_source_get_settings(g_win);
+	const bool asks = std::strcmp(obs_data_get_json(d), obs_data_get_json(g_old_settings)) != 0;
+	obs_data_release(d);
+	return asks;
+}
+
+enum class Close { Keep, Cancel, Discard }; // OK or X without a question; Cancel; X and then "Discard"
+
+void close_window(Close how)
+{
+	if (how == Close::Cancel) {
+		obs_data_t *d = obs_source_get_settings(g_win);
+		obs_data_clear(d);
+		obs_data_release(d);
+	}
+	if (how != Close::Keep)
+		timed([&] { obs_source_update(g_win, g_old_settings); });
+	if (how == Close::Cancel)
+		CHECK(!x_asks()); // or OBS would ask after Cancel
+	obs_data_release(g_old_settings);
+	g_old_settings = nullptr;
+	fake_close_window();
+	obs_source_release(g_win);
+	g_win = nullptr;
+	obs_wait_for_destroy_queue();
+	pump();
+}
+
+void press_hotkey()
+{
+	obs_hotkey_id id = OBS_INVALID_HOTKEY_ID;
+	obs_enum_hotkeys(
+		[](void *p, size_t i, obs_hotkey_t *k) {
+			if (std::strcmp(obs_hotkey_get_name(k), "ntj_whip_output.toggle") == 0)
+				*static_cast<obs_hotkey_id *>(p) = i;
+			return true;
+		},
+		&id);
+	CHECK(id != OBS_INVALID_HOTKEY_ID);
+	obs_hotkey_enable_callback_rerouting(true);
+	obs_hotkey_trigger_routed_callback(id, true);
+	obs_hotkey_trigger_routed_callback(id, false);
+	pump();
+}
+
 bool idle() // nothing of ours holds OBS's video
 {
 	return threads_named("ntj-whip") - threads_named("ntj-whip-ui") == 0;
@@ -583,13 +666,7 @@ int main(int argc, char **argv)
 	register_output(tmp + "/");
 	output_post_load();
 	fake_fire_event(OBS_FRONTEND_EVENT_FINISHED_LOADING);
-	for (size_t i = 0; i < fake_menu_count(); i++)
-		if (std::strcmp(fake_menu_name(i), "Send program by WHIP") == 0)
-			fake_menu_click(i);
-	g_win = fake_window_source();
-	CHECK(g_win != nullptr);
-	if (!g_win)
-		return 1;
+	open_window();
 
 	step("an OBS without a WHIP output says so, and nothing runs");
 	CHECK(says("This OBS cannot send by WHIP"));
@@ -681,20 +758,7 @@ int main(int argc, char **argv)
 
 	step("a hotkey switches it off and on; a window drawn before does not switch it back");
 	{
-		struct Q {
-			obs_hotkey_id id = OBS_INVALID_HOTKEY_ID;
-		} q;
-		obs_enum_hotkeys(
-			[](void *p, size_t id, obs_hotkey_t *k) {
-				if (std::strcmp(obs_hotkey_get_name(k), "ntj_whip_output.toggle") == 0)
-					static_cast<Q *>(p)->id = id;
-				return true;
-			},
-			&q);
-		CHECK(q.id != OBS_INVALID_HOTKEY_ID);
-		obs_hotkey_enable_callback_rerouting(true);
-		obs_hotkey_trigger_routed_callback(q.id, true);
-		obs_hotkey_trigger_routed_callback(q.id, false);
+		press_hotkey();
 		obs_data_t *d = obs_source_get_settings(g_win); // still says "on"
 		CHECK(wait_until([] { return !doctor_whip().on; }, 2000));
 		obs_data_set_string(d, "token", "half ty");
@@ -704,8 +768,52 @@ int main(int argc, char **argv)
 		CHECK(wait_until(idle, 10000));
 		CHECK(says("Off."));
 		set_text("token", kToken);
-		obs_hotkey_trigger_routed_callback(q.id, true);
-		obs_hotkey_trigger_routed_callback(q.id, false);
+		press_hotkey();
+		CHECK(wait_until([] { return says(kSending); }, 15000));
+	}
+
+	step("closing the window with Cancel or X does not undo what was switched or used, and drops what was only typed");
+	{
+		close_window(Close::Keep);
+		CHECK(doctor_whip().on);
+		for (Close how : {Close::Cancel, Close::Discard}) {
+			open_window(); // while it is on
+			press_hotkey();
+			CHECK(says("Off."));
+			CHECK(!x_asks()); // nobody typed anything in it
+			close_window(how);
+			CHECK(!doctor_whip().on);
+			open_window(); // while it is off
+			press_hotkey();
+			CHECK(!says("Off.") && !x_asks());
+			close_window(how);
+			CHECK(doctor_whip().on);
+
+			open_window();
+			const int before = doctor_whip().mbps, used = before + 1;
+			edit([&](obs_data_t *d) { obs_data_set_int(d, "mbps", used); });
+			CHECK(x_asks());
+			press_use();
+			CHECK(!x_asks());
+			set_text("address", "127.0.0.1:1/other");
+			set_text("token", "only typed");
+			CHECK(x_asks());
+			close_window(how);
+			CHECK(doctor_whip().on);
+			CHECK_EQ(doctor_whip().mbps, used);
+			CHECK(settings_text(tmp).find("only typed") == std::string::npos);
+			CHECK(settings_text(tmp).find(address) != std::string::npos && settings_text(tmp).find(kToken) != std::string::npos);
+		}
+		open_window();
+		edit([](obs_data_t *d) { // the button "Defaults"
+			obs_data_clear(d);
+			obs_source_update(g_win, nullptr);
+		});
+		CHECK(doctor_whip().on && settings_text(tmp).find(kToken) != std::string::npos);
+		edit([](obs_data_t *d) { obs_data_set_int(d, "mbps", 2); });
+		close_window(Close::Keep); // OK uses what was typed
+		CHECK_EQ(doctor_whip().mbps, 2);
+		open_window();
 		CHECK(wait_until([] { return says(kSending); }, 15000));
 	}
 
@@ -720,6 +828,15 @@ int main(int argc, char **argv)
 		CHECK(!says(kWrongToken));
 		set_text("token", "Bearer " + kToken); // as copied from a web page
 		press_use();
+		// The old token is gone from the disk, and only this user can read the file.
+		CHECK(settings_text(tmp).find(kToken) != std::string::npos);
+		for (const auto &e : std::filesystem::directory_iterator(tmp)) {
+			if (e.path().filename().string().rfind("whip_output", 0) != 0)
+				continue;
+			CHECK_STR(e.path().filename().string(), "whip_output.json");
+			struct stat st;
+			CHECK(::stat(e.path().c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+		}
 		CHECK(wait_until([] { return says(kSending); }, 15000));
 	}
 	rec.check_untouched();
@@ -747,6 +864,30 @@ int main(int argc, char **argv)
 	CHECK(wait_until([] { return says("Refused by the server") && says("tried again"); }, 6000));
 	set_bool("enabled", false);
 	CHECK(wait_until(idle, 10000));
+
+	if (!real) { // the stand-in speaks no TLS and takes https for http; for the plugin it makes the difference
+		step("https: it stops after three refusals in a row, but not when the server has taken these settings before");
+		server_mode("409");
+		set_text("address", "https://" + address);
+		const long long posts = stat("count");
+		set_bool("enabled", true);
+		CHECK(wait_until([] { return says("Refused by the server") && says("not tried again"); }, 15000));
+		CHECK_EQ(stat("count"), posts + 3);
+		server_mode("201");
+		set_bool("enabled", false);
+		CHECK(wait_until(idle, 10000));
+		set_bool("enabled", true);
+		CHECK(wait_until([] { return says(kSending); }, 15000));
+		server_mode("409"); // the server still has the old connection
+		obs_output_signal_stop(g_fake_output, OBS_OUTPUT_DISCONNECTED);
+		CHECK(wait_until([] { return says("Refused by the server") && says("tried again after 8 s"); }, 20000));
+		server_mode("201");
+		CHECK(wait_until([] { return says(kSending); }, 15000));
+		set_bool("enabled", false);
+		CHECK(wait_until(idle, 10000));
+		set_text("address", address);
+		press_use();
+	}
 
 	step("a slow server: OBS's window goes on working, and it sends in the end");
 	server_mode("slow");
@@ -783,6 +924,20 @@ int main(int argc, char **argv)
 	CHECK(wait_until([] { return says("The connection was lost."); }, 60000));
 	CHECK(wait_until([] { return says(kSending); }, 15000));
 
+	if (!real) {
+		step("the server is gone and the goodbye takes long: the window says so at once, and a profile can change");
+		g_goodbye_ms = 5000;
+		obs_output_signal_stop(g_fake_output, OBS_OUTPUT_DISCONNECTED);
+		CHECK(wait_until([] { return says("The connection was lost. It is tried again in a moment."); }, 1500));
+		CHECK(!doctor_whip().sending);
+		const int64_t t0 = now_ms();
+		fake_fire_event(OBS_FRONTEND_EVENT_PROFILE_CHANGING);
+		CHECK(now_ms() - t0 < 1500);
+		fake_fire_event(OBS_FRONTEND_EVENT_PROFILE_CHANGED);
+		g_goodbye_ms = 0;
+		CHECK(wait_until([] { return says(kSending); }, 15000));
+	}
+
 	step("the recording ends while it goes on sending");
 	rec.stop();
 	CHECK(says(kSending));
@@ -802,6 +957,42 @@ int main(int argc, char **argv)
 		CHECK(wait_until([] { return says("Sending 240p30"); }, 15000));
 		CHECK_EQ(stat("count"), posts + 1);
 	}
+
+	step("a new profile: OBS says it only afterwards, and gets another chance to set its video");
+	{
+		CHECK(reset_video(480, 270) == OBS_VIDEO_CURRENTLY_ACTIVE); // what OBS tries before it says anything
+		static int result = 1;
+		fake_on_reset_video([] { result = reset_video(480, 270); });
+		fake_fire_event(OBS_FRONTEND_EVENT_PROFILE_CHANGED);
+		CHECK_EQ(result, OBS_VIDEO_SUCCESS);
+		CHECK(wait_until([] { return says("Sending 270p30"); }, 15000));
+		// Not when nothing of ours was in the way.
+		set_bool("enabled", false);
+		CHECK(wait_until(idle, 10000));
+		result = 1;
+		fake_fire_event(OBS_FRONTEND_EVENT_PROFILE_CHANGED);
+		CHECK_EQ(result, 1);
+	}
+
+	step("OBS's colour format is I444 or BGRA: it sends ordinary H.264, as OBS's stream does");
+	for (enum video_format format : {VIDEO_FORMAT_I444, VIDEO_FORMAT_BGRA}) {
+		CHECK(reset_video(320, 240, format) == OBS_VIDEO_SUCCESS);
+		g_seen.clear();
+		g_seen.profile = 0;
+		const long long frames = real ? stat("frames") : 0;
+		set_bool("enabled", true);
+		CHECK(wait_until([] { return says("Sending 240p30"); }, 15000));
+		if (real) {
+			CHECK(wait_until([&] { return stat("frames") > frames + 30; }, 10000));
+			CHECK_STR(server_text("format"), "yuv420p");
+		} else {
+			CHECK(wait_until([] { return g_seen.keys >= 2; }, 5000));
+			CHECK_EQ(g_seen.profile.load(), 100);
+		}
+		set_bool("enabled", false);
+		CHECK(wait_until(idle, 10000));
+	}
+	CHECK(reset_video(320, 240) == OBS_VIDEO_SUCCESS);
 
 	step("a change of the profile while the server is being asked waits for that");
 	{
@@ -850,8 +1041,7 @@ int main(int argc, char **argv)
 	}
 	CHECK_EQ(g_leaks_in_log.load(), 0);
 
-	fake_close_window();
-	obs_source_release(g_win);
+	close_window(Close::Keep);
 	obs_set_output_source(0, nullptr);
 	obs_source_release(picture);
 	pump();

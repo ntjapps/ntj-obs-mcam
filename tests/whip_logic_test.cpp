@@ -187,6 +187,29 @@ void test_tries()
 	CHECK(!gives_up(Failure::Refused, true, 2));
 	CHECK(gives_up(Failure::Refused, true, 3));
 	CHECK(!gives_up(Failure::Unreachable, true, 1000));
+
+	// With https only refusals in a row count, not the failures before them.
+	const auto fails = [](Tries &t, Failure f) { return t.failed(f, true, false, 0); };
+	Tries t;
+	CHECK(!fails(t, Failure::Unreachable) && !fails(t, Failure::Unreachable) && !fails(t, Failure::NoAnswer));
+	CHECK(!fails(t, Failure::Refused));
+	CHECK_EQ(t.pause_ms(), retry_pause_ms(4)); // the pauses grow with every failure
+	CHECK(!fails(t, Failure::Refused));
+	CHECK(!fails(t, Failure::Unreachable)); // begins again
+	CHECK(!fails(t, Failure::Refused) && !fails(t, Failure::Refused));
+	CHECK(fails(t, Failure::Refused));
+	// The server took these settings once: it still holds the old connection, and the token is not wrong.
+	t = Tries();
+	CHECK(!t.failed(Failure::Lost, true, true, kSteadyMs));
+	CHECK_EQ(t.pause_ms(), retry_pause_ms(1));
+	for (int i = 0; i < 20; i++)
+		CHECK(!fails(t, Failure::Refused));
+	CHECK(t.failed(Failure::Unauthorized, false, false, 0));
+	// A long time of sending makes the pauses short again, a short one does not.
+	CHECK(!t.failed(Failure::Lost, false, true, kSteadyMs));
+	CHECK_EQ(t.pause_ms(), retry_pause_ms(1));
+	CHECK(!t.failed(Failure::Lost, false, true, 1000));
+	CHECK_EQ(t.pause_ms(), retry_pause_ms(2));
 }
 
 void test_texts()
@@ -239,6 +262,8 @@ void test_texts()
 		w.retry_in_s = 5;
 		std::string s = build_state_text(w).headline;
 		CHECK(contains(s, "It is tried again after 5 s."));
+		w.retry_in_s = 0; // OBS is still ending the connection
+		CHECK(contains(build_state_text(w).headline, "It is tried again in a moment."));
 		CHECK(std::find(seen.begin(), seen.end(), s) == seen.end());
 		seen.push_back(s);
 		w.phase = Phase::Stopped;
@@ -328,6 +353,11 @@ void test_doctor()
 	}
 	const ParseResult back = parse_section(section_to_json(s), "mcam");
 	CHECK(back.ok && back.problems.empty() && back.section.workloads.size() == 1 && back.section.notes.size() == 1);
+
+	w.encoder = Encoder::None; // VAAPI or VideoToolbox: never counted as x264, but the doctor says that it is there
+	s = section();
+	CHECK(s.workloads.empty());
+	CHECK(s.notes.size() == 2 && contains(s.notes[0].text, "does not know"));
 
 	w.on_card = false;
 	w.sending = false;

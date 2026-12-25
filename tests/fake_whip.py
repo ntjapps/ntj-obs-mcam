@@ -23,7 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOCK = threading.Lock()
 STATE = {"mode": "201", "token": "test-token"}
-STATS = {"posts": [], "deletes": 0, "bad_delete": 0, "frames": 0, "keyframes": 0, "width": 0, "height": 0, "audio": 0}
+STATS = {"posts": [], "deletes": 0, "bad_delete": 0, "frames": 0, "keyframes": 0, "width": 0, "height": 0, "audio": 0,
+         "format": ""}
 SESSIONS = {}
 RTC = None
 
@@ -62,6 +63,7 @@ class Receiver:
                     STATS["frames"] += 1
                     STATS["keyframes"] += 1 if frame.key_frame else 0
                     STATS["width"], STATS["height"] = frame.width, frame.height
+                    STATS["format"] = frame.format.name
         except Exception:  # the track has ended
             pass
 
