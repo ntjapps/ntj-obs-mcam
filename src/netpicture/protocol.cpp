@@ -429,6 +429,10 @@ std::string status_text(const Status &s)
 	case State::NoAnswer:
 		return "The other computer (" + s.place + ") does not answer. Is it on, in the same network, and does its firewall "
 							  "allow the sending program?" + again;
+	case State::NotAllowed:
+		return "The other computer (" + s.place + ") cannot be reached. Allow OBS in System Settings under Privacy & Security, "
+							  "Local Network. If it is allowed there, see that the other computer is on and in "
+							  "the same network." + again;
 	case State::NobodyListens:
 		return "The other computer is there, but nothing answers at " + s.place +
 		       ". Start the sending program and switch its output on, and compare the number after the colon." + again;

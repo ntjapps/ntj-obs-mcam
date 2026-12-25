@@ -187,6 +187,7 @@ void test_tries()
 	CHECK(!gives_up(Failure::Refused, true, 2));
 	CHECK(gives_up(Failure::Refused, true, 3));
 	CHECK(!gives_up(Failure::Unreachable, true, 1000));
+	CHECK(!gives_up(Failure::NotAllowed, true, 1000)); // it goes on by itself after "Allow"
 
 	// With https only refusals in a row count, not the failures before them.
 	const auto fails = [](Tries &t, Failure f) { return t.failed(f, true, false, 0); };
@@ -252,8 +253,8 @@ void test_texts()
 
 	// Every failure has its own sentence, says what happens next, and none is empty.
 	std::vector<std::string> seen;
-	for (Failure f : {Failure::Unreachable, Failure::NoAnswer, Failure::Unauthorized, Failure::Forbidden, Failure::NotFound,
-			  Failure::Busy, Failure::TooMany, Failure::Refused, Failure::NoPicture, Failure::Lost, Failure::NoEncoder,
+	for (Failure f : {Failure::Unreachable, Failure::NotAllowed, Failure::NoAnswer, Failure::Unauthorized, Failure::Forbidden,
+			  Failure::NotFound, Failure::Busy, Failure::TooMany, Failure::Refused, Failure::NoPicture, Failure::Lost, Failure::NoEncoder,
 			  Failure::Internal}) {
 		StateInput w;
 		w.enabled = true;
@@ -299,10 +300,11 @@ void test_http()
 	CHECK(bind(fd, reinterpret_cast<sockaddr *>(&a), len) == 0);
 	CHECK(getsockname(fd, reinterpret_cast<sockaddr *>(&a), &len) == 0);
 	const int port = ntohs(a.sin_port);
-	CHECK(!mcam::tcp_reachable("127.0.0.1", port, 1000, never)); // nobody listens yet
+	bool no_route = true;
+	CHECK(!mcam::tcp_reachable("127.0.0.1", port, 1000, never, no_route) && !no_route); // nobody listens yet
 	CHECK(listen(fd, 4) == 0);
-	CHECK(mcam::tcp_reachable("127.0.0.1", port, 1000, never));
-	CHECK(!mcam::tcp_reachable("127.0.0.1", port, 1000, stopped));
+	CHECK(mcam::tcp_reachable("127.0.0.1", port, 1000, never, no_route) && !no_route);
+	CHECK(!mcam::tcp_reachable("127.0.0.1", port, 1000, stopped, no_route));
 
 	// The question after a refusal: the token goes along as a header line of its own.
 	std::string request;

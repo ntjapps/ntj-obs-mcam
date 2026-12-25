@@ -18,7 +18,8 @@ public:
 	Connection(const Connection &) = delete;
 	Connection &operator=(const Connection &) = delete;
 
-	enum class Opened { Yes, Refused, NoAnswer, Interrupted };
+	// NoRoute: the system has no way there, or does not let this program use it.
+	enum class Opened { Yes, Refused, NoRoute, NoAnswer, Interrupted };
 	// numeric_host: an IPv4 or IPv6 address without brackets, so that nothing has to be looked up.
 	Opened open(const std::string &numeric_host, int port, int timeout_ms, const Interrupted &interrupted);
 	void close();

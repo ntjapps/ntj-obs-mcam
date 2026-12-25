@@ -75,6 +75,42 @@ inline bool would_block()
 }
 #endif
 
+// True when something can be read or written, or the connection has failed; looks once with a time of 0.
+#ifdef _WIN32
+// select() because WSAPoll reports a refused connect late on older Windows. A refused connect shows only in the last set.
+inline bool wait_socket(sock_t s, bool write, int ms)
+{
+	fd_set set, failed;
+	FD_ZERO(&set);
+	FD_ZERO(&failed);
+	FD_SET(s, &set);
+	FD_SET(s, &failed);
+	timeval tv;
+	tv.tv_sec = ms / 1000;
+	tv.tv_usec = (ms % 1000) * 1000;
+	return select(0, write ? nullptr : &set, write ? &set : nullptr, &failed, &tv) > 0;
+}
+#else
+inline bool wait_socket(sock_t s, bool write, int ms)
+{
+	pollfd p;
+	p.fd = s;
+	p.events = write ? POLLOUT : POLLIN;
+	p.revents = 0;
+	return poll(&p, 1, ms) > 0;
+}
+#endif
+
+// The other side is there, but nobody listens at that port.
+inline bool is_refused(int error)
+{
+#ifdef _WIN32
+	return error == WSAECONNREFUSED;
+#else
+	return error == ECONNREFUSED;
+#endif
+}
+
 // No way to the other side. On macOS that is also the answer to a program that may not use the local network.
 inline bool is_no_route(int error)
 {

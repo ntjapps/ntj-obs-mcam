@@ -551,8 +551,14 @@ Result connect_and_send(const Settings &cfg)
 		return res;
 	};
 	// Without a server no encoder is opened: a card has few places, and OBS would wait 8 seconds.
-	if (!mcam::tcp_reachable(a.host, a.port, kReachMs, G().stop_now))
+	bool no_route;
+	if (!mcam::tcp_reachable(a.host, a.port, kReachMs, G().stop_now, no_route)) {
+#ifdef __APPLE__
+		if (no_route)
+			return fail(Failure::NotAllowed);
+#endif
 		return fail(Failure::Unreachable);
+	}
 
 	struct FreeAtEnd {
 		~FreeAtEnd() { video_free(); }

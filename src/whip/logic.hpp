@@ -76,6 +76,7 @@ EncoderSettings encoder_settings(const EncoderKind &kind, int mbps);
 enum class Failure {
 	None,
 	Unreachable,  // nobody accepts a connection at the address
+	NotAllowed,   // the same on macOS, where OBS may be the one that is not let out
 	NoAnswer,     // connected, but no usable answer
 	Unauthorized, // 401
 	Forbidden,    // 403

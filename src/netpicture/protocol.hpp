@@ -121,6 +121,7 @@ enum class State {
 	Receiving,
 	NoName,    // the network does not know the name
 	NoAnswer,  // the other computer does not answer
+	NotAllowed, // the same on macOS, where OBS may be the one that is not let out
 	NobodyListens,
 	WrongAddress, // 404
 	Full,         // 503

@@ -220,6 +220,8 @@ static void test_texts()
 		CHECK(status_text(s).size() > 15);
 	}
 	CHECK(contains(status_text(s), "tried again by itself"));
+	s.state = State::NotAllowed; // only on macOS
+	CHECK(contains(status_text(s), s.place) && contains(status_text(s), "Local Network") && is_problem(s.state));
 	s.state = State::Connecting;
 	CHECK_STR(status_text(s), "Connecting to 192.168.1.20:8088 ...");
 	s.place.clear();

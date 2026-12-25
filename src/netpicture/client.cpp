@@ -87,6 +87,9 @@ public:
 		switch (net_.open(host, address_.port, kConnectMs, interrupted_)) {
 		case Connection::Opened::Yes: break;
 		case Connection::Opened::Refused: return State::NobodyListens;
+#ifdef __APPLE__
+		case Connection::Opened::NoRoute: return State::NotAllowed;
+#endif
 		default: return State::NoAnswer;
 		}
 		std::vector<uint8_t> rest;

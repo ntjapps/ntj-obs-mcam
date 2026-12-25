@@ -256,6 +256,9 @@ std::string failure_text(const StateInput &in, Failure failure)
 	case Failure::Unreachable:
 		return "The server does not answer. Is the program on the other PC running, is the address right, and does its "
 		       "firewall let it through?";
+	case Failure::NotAllowed:
+		return "The server cannot be reached. Allow OBS in System Settings under Privacy & Security, Local Network. If it is "
+		       "allowed there, see that the other PC is on and in the same network.";
 	case Failure::NoAnswer:
 		return "The server gave no usable answer.";
 	case Failure::Unauthorized:

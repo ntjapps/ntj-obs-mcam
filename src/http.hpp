@@ -49,6 +49,7 @@ HttpResult http_post(const std::string &connect_host, int port, const std::strin
 		     const HttpLimits &limits, const std::atomic<bool> &stop, const std::string &extra_headers = std::string());
 
 // True when something accepts a TCP connection there. The connection is closed again at once; nothing is sent.
-bool tcp_reachable(const std::string &connect_host, int port, int timeout_ms, const std::atomic<bool> &stop);
+// no_route as in HttpResult.
+bool tcp_reachable(const std::string &connect_host, int port, int timeout_ms, const std::atomic<bool> &stop, bool &no_route);
 
 } // namespace mcam

@@ -97,32 +97,6 @@ HeadParse parse_response_head(const std::string &buf, ResponseHead &out)
 
 // ------------------------------------------------------------------- sockets
 
-#ifdef _WIN32
-// select() because WSAPoll reports a refused connect late on older Windows.
-static bool wait_slice(sock_t s, bool write, int ms)
-{
-	fd_set set, err;
-	FD_ZERO(&set);
-	FD_ZERO(&err);
-	FD_SET(s, &set);
-	FD_SET(s, &err);
-	timeval tv;
-	tv.tv_sec = ms / 1000;
-	tv.tv_usec = (ms % 1000) * 1000;
-	int r = write ? select(0, nullptr, &set, &err, &tv) : select(0, &set, nullptr, &err, &tv);
-	return r > 0;
-}
-#else
-static bool wait_slice(sock_t s, bool write, int ms)
-{
-	pollfd p;
-	p.fd = s;
-	p.events = write ? POLLOUT : POLLIN;
-	p.revents = 0;
-	return poll(&p, 1, ms) > 0;
-}
-#endif
-
 using Clock = std::chrono::steady_clock;
 
 static int64_t ms_until(Clock::time_point t)
@@ -144,7 +118,7 @@ static int wait_ready(sock_t s, bool write, int timeout_ms, Clock::time_point de
 		if (left <= 0)
 			return 0;
 		int slice = left < 50 ? static_cast<int>(left) : 50;
-		if (wait_slice(s, write, slice))
+		if (wait_socket(s, write, slice))
 			return 1;
 	}
 }
@@ -346,13 +320,13 @@ HttpResult http_post(const std::string &connect_host, int port, const std::strin
 	return res;
 }
 
-bool tcp_reachable(const std::string &connect_host, int port, int timeout_ms, const std::atomic<bool> &stop)
+bool tcp_reachable(const std::string &connect_host, int port, int timeout_ms, const std::atomic<bool> &stop, bool &no_route)
 {
 	ensure_net();
 	HttpLimits lim;
 	lim.connect_timeout_ms = timeout_ms;
 	std::string error;
-	bool no_route = false;
+	no_route = false;
 	sock_t s = connect_to(connect_host, port, lim, Clock::now() + std::chrono::milliseconds(timeout_ms), stop, error, no_route);
 	if (s == kBadSock)
 		return false;

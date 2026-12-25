@@ -650,6 +650,7 @@ After a failure it tries again by itself, first after 2 seconds, then less and l
 | "Sending 1080p30, 10 Mbps, encoder NVENC. No pictures lost on this PC." | All is well. |
 | "... pictures lost, because this PC could not encode fast enough." | The graphics card or the processor is too busy. OBS counts this for all its encoders together, so the stream and the recording may miss pictures too. Make something smaller. Losses in the network are not in this number: OBS does not know them. |
 | "The server does not answer. ..." | Start the program on the other PC and switch its input on. Compare the address, with the number after the colon. Allow that program in the firewall of the other PC. |
+| "The server cannot be reached. Allow OBS in System Settings ..." | Only on macOS. Check the permission [as described above](#4-let-obs-use-the-network). If it is on, do the same as for "The server does not answer": macOS gives the same error for both. |
 | "Refused: the token is wrong. ..." | Copy the token again. Then press "Use these settings". |
 | "Refused: the server does not allow this PC or this token. ..." | Allow this PC, or a token for sending, in the receiving program. Then turn it off and on. |
 | "Refused: the server has no room for another sender now. ..." | Stop another sender, or wait: it tries again by itself. |
@@ -681,6 +682,7 @@ After every failure it tries again by itself, first after half a second, then le
 | "Paste the address ...", "This is not a complete address. ..." or "Addresses with wss:// or https:// are not supported. ..." | Copy the whole address again. |
 | "The address is wrong, or it was withdrawn: ..." | Switch the output on in the sending program and copy its address again. Somebody may have made a new one. |
 | "The other computer (...) does not answer. ..." | Switch it on, use the same network, and allow the sending program in its firewall for private networks. A guest Wi-Fi often keeps devices apart. |
+| "The other computer (...) cannot be reached. Allow OBS in System Settings ..." | Only on macOS. Check the permission [as described above](#4-let-obs-use-the-network). If it is on, do the same as for "does not answer". |
 | "The other computer is there, but nothing answers at ..." | Start the sending program and its output. Compare the number after the colon. |
 | "The network does not know the name in the address. ..." | Type the numbers of the other PC in place of its name. |
 | "The sending program has no room for another receiver. ..." | Remove the source, or close OBS, on a PC that does not need it. |
