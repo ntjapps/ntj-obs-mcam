@@ -258,14 +258,14 @@ Also:
 | Token | empty | The token that the server shows. "Bearer " in front of it is taken off. Leave it empty when the server wants none. |
 | Bit rate | 10 Mbps | From 1 to 50 Mbps, constant. 10 is good for 1080p at 30 to 60 pictures per second. Take less for Wi-Fi, more for a very lively picture. |
 | Encoder | On the graphics card (recommended) | It takes the first that works: NVENC, AMD, Quick Sync. "x264, on the processor" is only taken when you choose it here. It costs a lot of processor time, so look at the NTJ Doctor first. |
-| Use these settings | button | Uses address, token, bit rate and encoder now. Switching sending on, or closing the window with OK, does it too. While it is sending, the picture stops for a moment. |
+| Use these settings | button | Uses address, token, bit rate and encoder now. Switching sending on, or closing the window with OK, does it too. While it is sending, the picture stops for a moment. Cancel drops only what is not used yet: it does not take back a switch or settings that are in use. |
 
 Also:
 
 - **Hotkey**: OBS Settings, Hotkeys, "Send program by WHIP on/off". No key is set at first.
 - The size and the number of pictures per second are those of OBS's output (Settings, Video).
-- The settings are kept per PC in OBS's configuration folder for this plugin (`whip_output.json`). **The token is in that file as plain text**, as OBS does it with a stream key. It is not written to OBS's log and not to the doctor's report.
-- While it sends, OBS locks its video settings, as during a stream. When you change the profile, it stops for a moment and goes on with the new settings.
+- The settings are kept per PC in OBS's configuration folder for this plugin (`whip_output.json`). **The token is in that file as plain text**, as OBS does it with a stream key. On Linux and macOS only your own user can read the file, and no copy with an older token is kept. The token is not written to OBS's log and not to the doctor's report.
+- While it sends, OBS locks its video settings, as during a stream. When you change, make, copy or rename a profile, it stops for a moment and goes on with the video settings of the profile.
 
 ## Example setups
 
@@ -340,7 +340,7 @@ Below that it shows:
 - **What is available**: the encoders (Quick Sync, NVENC, AMF, x264), NDI, SRT and the Browser Source.
 - **For each NTJ plugin**: share of the processor, upload, download, disk use per hour and how long the free space lasts, with cheaper choices and what they save.
 
-For this plugin it shows each phone, the connected NDI cameras, the NDI output and the encoder of Send program by WHIP with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. A phone on NDI is counted as full NDI, because that is what the app sends unless you turn "Full NDI" off in it, and OBS cannot tell which one arrives. With "Full NDI" off, the phone needs about a tenth of the network that the doctor shows. The doctor notes that full NDI needs a gigabit cable and is too much for most Wi-Fi. It warns when all phones together send more than about 700 Mbps, the most to plan with on a gigabit port.
+For this plugin it shows each phone, the connected NDI cameras, the NDI output and the encoder of Send program by WHIP (NVENC, AMD, Quick Sync or x264; for another one it says only that it is running) with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. A phone on NDI is counted as full NDI, because that is what the app sends unless you turn "Full NDI" off in it, and OBS cannot tell which one arrives. With "Full NDI" off, the phone needs about a tenth of the network that the doctor shows. The doctor notes that full NDI needs a gigabit cable and is too much for most Wi-Fi. It warns when all phones together send more than about 700 Mbps, the most to plan with on a gigabit port.
 
 The buttons:
 
@@ -490,7 +490,7 @@ First look at the text in the source's properties (press "Refresh status" for a 
 
 ### Send program by WHIP
 
-After a failure it tries again by itself, first after 2 seconds, then less and less often, at most every 30 seconds. The line says so. Only after a wrong token it stops until you change something.
+After a failure it tries again by itself, first after 2 seconds, then less and less often, at most every 30 seconds. The line says so. It stops until you change a setting, or turn it off and on, in three cases: the token is wrong, the server does not allow this PC, or with `https://` the server refused three times in a row and has not accepted these settings since you switched it on.
 
 | Message | What to do |
 |---|---|
@@ -498,19 +498,22 @@ After a failure it tries again by itself, first after 2 seconds, then less and l
 | "... pictures lost, because this PC could not encode fast enough." | The graphics card or the processor is too busy. OBS counts this for all its encoders together, so the stream and the recording may miss pictures too. Make something smaller. Losses in the network are not in this number: OBS does not know them. |
 | "The server does not answer. ..." | Start the program on the other PC and switch its input on. Compare the address, with the number after the colon. Allow that program in the firewall of the other PC. |
 | "Refused: the token is wrong. ..." | Copy the token again. Then press "Use these settings". |
+| "Refused: the server does not allow this PC or this token. ..." | Allow this PC, or a token for sending, in the receiving program. Then turn it off and on. |
+| "Refused: the server has no room for another sender now. ..." | Stop another sender, or wait: it tries again by itself. |
+| "The server gave no usable answer. ..." | Something answers at this address, but too slowly or not as a WHIP server. Compare the address and the port, and look at the receiving program. |
 | "Refused: somebody else is already sending to this address. ..." | Stop the other sender. This one then connects by itself. After a broken connection it can take the server some seconds to notice that your own old connection is gone. |
 | "Refused: the server does not know this address. ..." | Copy the whole address again. |
-| "Refused by the server. ..." | OBS's log has the number of the answer, in a line with "Connect failed". The server may not take H.264. With `https://` it can also be a wrong token: the plugin cannot ask for the reason there, so it stops after three tries. |
+| "Refused by the server. ..." | OBS's log has the number of the answer, in a line with "Connect failed". The server may not take H.264. With `https://` it can also be a wrong token: the plugin cannot ask for the reason there. So it stops after three refusals in a row, unless the server had accepted these settings before. |
 | "The server accepted, but the pictures do not get through. ..." | The address answers, but the picture goes another way (UDP). Allow OBS and the receiving program in the firewalls of both PCs, for private networks. |
 | "The connection was lost. ..." | Look at the cable and the other PC. |
-| "No encoder: no H.264 encoder on the graphics card is free. ..." | Something else uses all places on the card, or OBS uses a colour format that the card cannot encode (take NV12 in OBS under Settings, Advanced). Close other programs that record or stream, or choose x264. |
+| "No encoder: no H.264 encoder on the graphics card is free. ..." | Something else uses all places on the card, or OBS uses a 10-bit colour format (P010 or I010), which these encoders do not take for H.264 (take NV12 in OBS under Settings, Advanced). Close other programs that record or stream, or choose x264. |
 | "This OBS cannot send by WHIP: its WHIP output is missing. ..." | Take OBS Studio from obsproject.com. The packages for Ubuntu do not have this part. |
 
 | What you see | What to do |
 |---|---|
 | There is no sound at the receiver | This is normal, only the picture is sent. |
 | The video settings of OBS are grey | It is sending. Turn it off to change them. |
-| OBS takes some seconds to close | The server does not answer. OBS says goodbye to it and waits, normally 8 seconds at most. |
+| OBS takes some seconds to close | The server does not answer. OBS says goodbye to it and waits, normally 8 seconds at most, and up to 16 when the connection was lost just before. |
 
 ### Installing
 
@@ -604,6 +607,9 @@ The rest of this page is for developers.
   - The service only asks for no B-frames and repeated headers, and only OBS's own window makes it do so. So the plugin sets everything: constant bit rate, a key frame every second, no B-frames, repeated headers, and the low-delay setting of each encoder.
   - The WHIP output waits for the server in start, stop and release, up to 8 seconds each, and cannot be interrupted. So all of these happen on the thread `ntj-whip`, never on OBS's user interface thread. It is not started before the server's port accepts a connection.
   - After any answer except 201 OBS stops for good and only its log has the number. The plugin then asks the server once more, with the token and without an offer, to learn 401, 403, 404, 409 or 503. (With `https://` it cannot.) It has its own pauses between the tries, and OBS's own reconnect is switched off.
+  - After a lost connection the WHIP output says goodbye to the server twice when nobody answers, up to 16 seconds in all. The window says at once that the connection was lost; the next try comes after that.
+  - With the colour formats I444 and RGB OBS's own window asks the stream's encoder for NV12, because an encoder would otherwise make H.264 4:4:4. The plugin does the same.
+  - OBS sends no "profile changing" event when a profile is made, copied or renamed. The plugin then lets go of the video at "profile changed" and asks OBS to set its video again.
   - The encoder is made before the server is asked, and OBS would free the video under it when somebody changes the video settings in that moment. An empty raw video callback keeps OBS's video in place until the output runs.
   - OBS counts a connection as started when the server has said yes. The plugin says "Sending" only when bytes go out.
 
@@ -708,7 +714,7 @@ Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also c
 | Phone source | On Linux with a stand-in for the phone, and with OBS's real Media Source (OBS 32.1.0) and a real SRT stream | A real phone, the real Browser Source, Wi-Fi |
 | SRT settings (`fflags=nobuffer`, 0.5 s probing) | On one PC: first picture after about 1 second in FFmpeg and 2 seconds in OBS, no growing delay in 12 seconds | A phone on Wi-Fi |
 | NDI receiving, sending, take-over, window | In a real libobs against a stand-in for NDI's library. The real NDI 6 library (6.4.0.2) by loading it, sending and receiving by name and by address, between processes and between Windows and Linux. | A real network or Wi-Fi, a real phone or NDI camera, OBS's own window (menu, dialogs, hotkey) |
-| Send program by WHIP | On Linux, in a real libobs while it records: against a fake server with a stand-in for OBS's WHIP output (OBS 32.1.0), and once with the real WHIP output, built from the source of OBS 33.0.3, in OBS 33.0.3 against a real WebRTC receiver (aiortc) on the same PC. Sending, 401, 409, 422, 503, a slow and a silent server, a broken connection, profile change, closing OBS. The Windows code was compiled. | OBS on Windows, its own window, every encoder on a graphics card and how many places a card has, next to a real stream, a real network, `https://`, the delay, a whole service long, other receivers |
+| Send program by WHIP | On Linux, in a real libobs while it records: against a fake server with a stand-in for OBS's WHIP output (OBS 32.1.0), and once with the real WHIP output, built from the source of OBS 33.0.3, in OBS 33.0.3 against a real WebRTC receiver (aiortc) on the same PC. Sending, 401, 409, 422, 503, a slow and a silent server, a broken connection, profile change, the colour formats I444 and BGRA, closing OBS. Cancel and X of the settings window were played by the test, after OBS's source. The Windows code was compiled. | OBS on Windows, its own window, every encoder on a graphics card and how many places a card has, next to a real stream, a real network, `https://`, the delay, a whole service long, other receivers |
 | NTJ Doctor | On Linux with real libobs and x264, and a stand-in for OBS's menu and window | OBS on Windows (also the graphics adapter name and the low priority of the measurement there); Quick Sync, AMF and NVENC on real hardware |
 
 The doctor never tries NVENC: its soft encoder asks OBS for the mix of its video, and OBS crashes when it gets a video of our own.
