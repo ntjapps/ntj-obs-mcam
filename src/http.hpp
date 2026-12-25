@@ -42,9 +42,12 @@ struct HttpResult {
 };
 
 // connect_host has no brackets. host_header is what goes into "Host:".
-// Returns early when `stop` becomes true.
+// Returns early when `stop` becomes true. extra_headers are whole lines, each with its line end.
 HttpResult http_post(const std::string &connect_host, int port, const std::string &host_header,
 		     const std::string &path, const std::string &content_type, const std::string &body,
-		     const HttpLimits &limits, const std::atomic<bool> &stop);
+		     const HttpLimits &limits, const std::atomic<bool> &stop, const std::string &extra_headers = std::string());
+
+// True when something accepts a TCP connection there. The connection is closed again at once; nothing is sent.
+bool tcp_reachable(const std::string &connect_host, int port, int timeout_ms, const std::atomic<bool> &stop);
 
 } // namespace mcam

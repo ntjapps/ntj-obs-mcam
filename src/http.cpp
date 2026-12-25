@@ -295,7 +295,7 @@ static sock_t connect_to(const std::string &host, int port, const HttpLimits &li
 
 HttpResult http_post(const std::string &connect_host, int port, const std::string &host_header,
 		     const std::string &path, const std::string &content_type, const std::string &body,
-		     const HttpLimits &lim, const std::atomic<bool> &stop)
+		     const HttpLimits &lim, const std::atomic<bool> &stop, const std::string &extra_headers)
 {
 	HttpResult res;
 	ensure_net();
@@ -307,7 +307,7 @@ HttpResult http_post(const std::string &connect_host, int port, const std::strin
 
 	std::string req = "POST " + path + " HTTP/1.1\r\nHost: " + host_header + "\r\nContent-Type: " + content_type +
 			  "\r\nContent-Length: " + std::to_string(body.size()) +
-			  "\r\nAccept: application/json\r\nUser-Agent: ntj-obs-mcam\r\nConnection: close\r\n\r\n" + body;
+			  "\r\n" + extra_headers + "Accept: application/json\r\nUser-Agent: ntj-obs-mcam\r\nConnection: close\r\n\r\n" + body;
 
 	size_t sent = 0;
 	while (sent < req.size()) {
@@ -393,6 +393,19 @@ HttpResult http_post(const std::string &connect_host, int port, const std::strin
 	size_t len = head.has_length ? head.content_length : buf.size() - head.head_size;
 	res.body = buf.substr(head.head_size, len);
 	return res;
+}
+
+bool tcp_reachable(const std::string &connect_host, int port, int timeout_ms, const std::atomic<bool> &stop)
+{
+	ensure_net();
+	HttpLimits lim;
+	lim.connect_timeout_ms = timeout_ms;
+	std::string error;
+	sock_t s = connect_to(connect_host, port, lim, Clock::now() + std::chrono::milliseconds(timeout_ms), stop, error);
+	if (s == kBadSock)
+		return false;
+	close_sock(s);
+	return true;
 }
 
 } // namespace mcam
