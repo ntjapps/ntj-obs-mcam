@@ -164,6 +164,17 @@ if(NTJ_BUILD_TESTS)
   add_executable(net_picture_test tests/net_picture_test.cpp)
   target_compile_options(net_picture_test PRIVATE -Wall -Wextra)
   target_link_libraries(net_picture_test PRIVATE net_picture_core)
+  # Compressed pictures, made by Python's zlib; used when the test is started without arguments.
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    set(NTJ_PNG_CASES ${CMAKE_CURRENT_BINARY_DIR}/png-cases.bin)
+    add_custom_command(OUTPUT ${NTJ_PNG_CASES}
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/make_png_cases.py ${NTJ_PNG_CASES}
+      DEPENDS tests/make_png_cases.py VERBATIM)
+    add_custom_target(net_picture_cases DEPENDS ${NTJ_PNG_CASES})
+    add_dependencies(net_picture_test net_picture_cases)
+    target_compile_definitions(net_picture_test PRIVATE NET_PICTURE_CASES="${NTJ_PNG_CASES}")
+  endif()
   add_test(NAME net_picture_test COMMAND net_picture_test)
 endif()
 

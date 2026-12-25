@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "../src/net.hpp"
 #include "../src/netpicture/png.hpp"
 #include "../src/netpicture/protocol.hpp"
 
@@ -193,7 +195,7 @@ public:
 		std::lock_guard<std::mutex> lk(send_mx_);
 		size_t sent = 0;
 		while (connected && sent < bytes.size()) {
-			const auto n = ::send(peer_, bytes.data() + sent, bytes.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+			const auto n = ::send(peer_, bytes.data() + sent, bytes.size() - sent, mcam::send_flags() | MSG_DONTWAIT);
 			if (n > 0) {
 				sent += static_cast<size_t>(n);
 			} else {
@@ -248,6 +250,7 @@ private:
 			const int peer = accept(listener_, nullptr, nullptr);
 			if (peer < 0)
 				continue;
+			mcam::no_sigpipe(peer);
 			connections++;
 			drop_ = false;
 			talk(peer);
@@ -303,7 +306,7 @@ private:
 			answer = "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: " +
 				 ntj::net::accept_for(key) + "\r\n\r\n";
 		}
-		if (::send(peer, answer.data(), answer.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(answer.size()) || refuse ||
+		if (::send(peer, answer.data(), answer.size(), mcam::send_flags()) != static_cast<ssize_t>(answer.size()) || refuse ||
 		    mode == Mode::Nonsense)
 			return;
 		peer_ = peer;

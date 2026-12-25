@@ -327,6 +327,10 @@ static void test_png(const char *cases)
 		CHECK(decode_png(at, copy.size(), 2, 2, out, [] { return false; }));
 	}
 
+#ifdef NET_PICTURE_CASES
+	if (!cases)
+		cases = NET_PICTURE_CASES;
+#endif
 	if (!cases) {
 		std::printf("no file of compressed pictures was given; those are not tested\n");
 		return;
