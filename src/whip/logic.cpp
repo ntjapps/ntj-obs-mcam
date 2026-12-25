@@ -176,9 +176,14 @@ EncoderSettings encoder_settings(const EncoderKind &kind, int mbps)
 {
 	EncoderSettings s;
 	const long long kbps = static_cast<long long>(std::clamp(mbps, kMinMbps, kMaxMbps)) * 1000;
-	s.strings = {{"rate_control", "CBR"}, {"profile", "high"}};
+	s.strings = {{"rate_control", "CBR"}};
 	s.ints = {{"bitrate", kbps}, {"keyint_sec", 1}, {"bf", 0}};
 	s.bools = {{"repeat_headers", true}};
+	// OBS reads the profile of VAAPI as FFmpeg's number. A name there counts as 0, and with that FFmpeg opens no encoder.
+	if (kind.id == "ffmpeg_vaapi_tex")
+		s.ints.push_back({"profile", 100}); // High
+	else
+		s.strings.push_back({"profile", "high"});
 	if (kind.id == "obs_nvenc_h264_tex") {
 		s.strings.push_back({"preset", "p4"});
 		s.strings.push_back({"tune", "ull"});

@@ -148,6 +148,11 @@ void test_encoders()
 		CHECK(has(s.ints, "keyint_sec", 1LL));
 		CHECK(has(s.ints, "bf", 0LL));
 		CHECK(has(s.bools, "repeat_headers", true));
+		// The name of the profile, but its number for VAAPI, and never both.
+		const bool vaapi = k.id == "ffmpeg_vaapi_tex";
+		CHECK(has(s.strings, "profile", "high") == !vaapi);
+		CHECK(has(s.ints, "profile", 100LL) == vaapi);
+		CHECK_EQ(std::count_if(s.strings.begin(), s.strings.end(), [](const auto &v) { return v.first == "profile"; }), vaapi ? 0 : 1);
 	}
 	CHECK(has(encoder_settings(card[0], 10).strings, "tune", "ull"));
 	CHECK(has(encoder_settings(card[0], 10).bools, "lookahead", false));
