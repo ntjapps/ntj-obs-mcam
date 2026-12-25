@@ -478,7 +478,7 @@ static void test_phone_list()
 	auto list = phone_list(s, &visible);
 	CHECK(list.size() == 1 && list[0].first.empty() && list[0].second == "Type the address by hand");
 	CHECK(visible, "the address cannot be typed");
-	CHECK(wait_until([&] { return status_of(s) == "Choose the phone in the list, or type its address (the app shows it at the top left)"; }, 2000),
+	CHECK(wait_until([&] { return status_of(s) == "Choose the phone in the list, or type its address (the Bildfunk app shows it at the top left)"; }, 2000),
 	      "status '%s'", status_of(s).c_str());
 	CHECK(wait_until([] { return logged("mdns") >= 2; }, 5000), "nobody asked for phones");
 	CHECK(phone_list(s).size() == 1);
@@ -588,8 +588,14 @@ static void test_phone_list()
 		obs_source_release(twin);
 	}
 
-	step("a phone that says goodbye and vanishes stays in the list, marked");
+	step("the list names the codec of a phone whose picture comes");
 	CHECK(label_of(s, kId2) == "Cam (" + address(1) + ")", "'%s'", label_of(s, kId2).c_str());
+	phone("{\"codec\":\"h265\"}", 1);
+	CHECK(wait_until([&] { return label_of(s, kId2) == "Cam (" + address(1) + "), H.265"; }, 3000), "'%s'", label_of(s, kId2).c_str());
+	phone("{\"codec\":null}", 1);
+	CHECK(wait_until([&] { return label_of(s, kId2) == "Cam (" + address(1) + ")"; }, 3000), "'%s'", label_of(s, kId2).c_str());
+
+	step("a phone that says goodbye and vanishes stays in the list, marked");
 	const int redraws = g_redraws;
 	phone("{\"mdns\":\"goodbye\",\"mode\":\"close\"}", 1);
 	CHECK(wait_until([&] { return g_redraws > redraws; }, 5000), "the window was not told");
@@ -747,7 +753,7 @@ int main(int argc, char **argv)
 	obs_post_load_modules();
 	CHECK(obs_get_source_output_flags("ndi_source") != 0, "scenes made with DistroAV are not taken over");
 	CHECK(std::string(obs_source_get_display_name("ntj_mcam_source") ? obs_source_get_display_name("ntj_mcam_source") : "") ==
-	      "NTJ MCam Phone");
+	      "Bildfunk Phone");
 
 	test_no_search_without_need();
 	const size_t m0 = mark();
@@ -776,6 +782,32 @@ int main(int argc, char **argv)
 	CHECK(alive("ffmpeg_source") == 0 && fake_ndi_receiver_count() == 0);
 	CHECK(fake_ndi_initialized() == 0, "the NDI library was loaded although nobody uses NDI");
 	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+
+	step("the codec of the phone is a coloured label, and only while the phone names one that is known");
+	{
+		static std::atomic<int> redraws{0};
+		signal_handler_connect(obs_source_get_signal_handler(src), "update_properties", [](void *, calldata_t *) { redraws++; }, nullptr);
+		const std::string plain = "Fake Phone: WebRTC, 1280 x 720";
+		auto labelled = [&](const char *color, const char *name) {
+			return plain + "&nbsp; <span style=\"background-color:" + color + ";color:#ffffff;font-weight:bold\">&nbsp;" + name + "&nbsp;</span>";
+		};
+		const std::string green = labelled("#1b6e2e", "H.265"), blue = labelled("#1a5a9e", "H.264"), grey = labelled("#4a5058", "VP8");
+		const int browsers = alive("browser_source");
+		phone("{\"codec\":\"h265\"}");
+		CHECK(wait_until([&] { return status_of(src) == green; }, 3000), "status '%s'", status_of(src).c_str());
+		CHECK(redraws >= 1, "the open window was not told about the codec");
+		phone("{\"codec\":\"h264\"}");
+		CHECK(wait_until([&] { return status_of(src) == blue; }, 3000), "status '%s'", status_of(src).c_str());
+		phone("{\"codec\":\"vp8\"}");
+		CHECK(wait_until([&] { return status_of(src) == grey; }, 3000), "status '%s'", status_of(src).c_str());
+		for (const char *odd : {"\"H.265\"", "\"<b>h265</b>\"", "\"\"", "265", "true", "null", "{\"h265\":1}", "[\"h265\"]"}) {
+			phone("{\"codec\":\"h264\"}");
+			CHECK(wait_until([&] { return status_of(src) == blue; }, 3000), "status '%s'", status_of(src).c_str());
+			phone((std::string("{\"codec\":") + odd + "}").c_str());
+			CHECK(wait_until([&] { return status_of(src) == plain; }, 3000), "codec %s: status '%s'", odd, status_of(src).c_str());
+		}
+		CHECK(alive("browser_source") == browsers, "a codec must not touch the picture");
+	}
 
 	step("the source takes the name of the phone, unless OBS already has it");
 	CHECK(click(src, "use_name") == "Fake Phone: WebRTC, 1280 x 720");
@@ -1097,7 +1129,7 @@ int main(int argc, char **argv)
 		const char *mode;
 		const char *status;
 	};
-	const Case cases[] = {{"wrong_app", "Not an NTJ MCam phone"},
+	const Case cases[] = {{"wrong_app", "Not a Bildfunk phone"},
 			      {"wrong_api", "Phone uses another API version"},
 			      {"html", "Phone sent invalid data"},
 			      {"bad_json", "Phone sent invalid data"},

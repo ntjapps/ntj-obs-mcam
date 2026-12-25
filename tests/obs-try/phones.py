@@ -1,7 +1,7 @@
 """For run1.py and run2.py: plays the phones while packaging/try_in_obs.py has the real OBS running with this plugin, and looks at
 what the plugin does.
 
-There are two sources "NTJ MCam Phone" in the scene:
+There are two sources "Bildfunk Phone" in the scene:
   "Typed"  has the address of the first phone, which can change its protocol. Its web page is a real WebRTC
            connection, but inside the page: it shows that the Browser Source of this OBS can do WebRTC, not that a phone gets through.
   "Found"  has only the id of the second phone, as after a start on another network. The plugin has to find it with mDNS, on the

@@ -1,10 +1,11 @@
 # ntj-obs-mcam — Agent Instructions
 
-OBS Studio plugin (C++17, libobs) that shows the phone of the app `ntj-mcam` as one source and follows the protocol chosen on the phone. It also receives any NDI camera and sends OBS's program over NDI, without DistroAV. Behaviour, build, install and limits: `README.md`.
+OBS Studio plugin (C++17, libobs) that shows the phone of the app Bildfunk (once NTJ MCam) as one source and follows the protocol chosen on the phone. It also receives any NDI camera and sends OBS's program over NDI, without DistroAV. Behaviour, build, install and limits: `README.md`.
 
 ## Rules
 
 - The contract with the phone is `docs/control-api.md` in the project `ntj-mcam`, a separate app that is not public (its repository stays private; this repository is public). Change the app, this plugin and that file together. Public text here (README, comments, this file) must not link to that file or to a path on a developer PC; describe the behaviour instead.
+- The source is called "Bildfunk Phone" for users. The plugin's own name stays NTJ MCam, and so do source ids, file and module names, settings keys, `_ntj-mcam._tcp` and the check `"app": "ntj-mcam"`: scenes, updates and older phones depend on them.
 - The phone's answers are untrusted: check every field before use (`validate_status`).
 - `src/decision.*`, `src/http.*`, `src/poller.*`, `src/mdns.*` and `src/discovery.*` stay free of libobs, so that the unit tests run without OBS.
 - Never commit OBS binaries or the NDI SDK (libraries, samples, manuals, headers of the Advanced SDK). The only exception is `third_party/ndi-headers/`: the headers that carry the MIT licence text. Downloads go to `.cache/`, results to `dist/`; both are git-ignored.

@@ -15,6 +15,8 @@ def check(phones, browser, media):
         p.wait("WebRTC: the source follows the phone", p.says("Typed", "Phone A: WebRTC, 1280 x 720"), 20)
         p.wait("WebRTC: the page runs in the Browser Source and decodes pictures", lambda: p.page.get("frames", 0) > 60, 60)
         print("     " + json.dumps(p.page))
+        p.set_phone(first, codec="h265")
+        p.wait("the source names the codec of the phone", p.says("Typed", "Phone A: WebRTC, 1280 x 720, H.265"), 20)
     else:
         p.wait("WebRTC: the source says that this OBS has no Browser Source", p.says("Typed", "Phone A: Browser Source is not available"), 20)
 

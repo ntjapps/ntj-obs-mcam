@@ -195,6 +195,32 @@ static void test_validation()
 		r.live = RawValue::integer(1);
 		CHECK(validate_status(r).failure == Failure::Invalid);
 	}
+	{ // codec: these five and nothing else, never an error
+		const struct { const char *code; Codec codec; } known[] = {
+			{"h265", Codec::H265}, {"h264", Codec::H264}, {"vp8", Codec::Vp8}, {"vp9", Codec::Vp9}, {"av1", Codec::Av1}};
+		for (const auto &k : known) {
+			for (const char *protocol : {"webrtc", "srt", "ndi"}) {
+				RawStatus r = good_raw(protocol);
+				r.codec = RawValue::string(k.code);
+				v = validate_status(r);
+				CHECK(v.failure == Failure::None && v.status.codec == k.codec);
+			}
+		}
+		const RawValue odd[] = {RawValue(), RawValue::null(), RawValue::object(), RawValue::integer(265), RawValue::real(1.5),
+					RawValue::boolean(true), RawValue::string(""), RawValue::string("H265"), RawValue::string("h265 "),
+					RawValue::string("hevc"), RawValue::string("<b>h265</b>"), RawValue::string(std::string("h265\0x", 6)),
+					RawValue::string(std::string(100000, 'h'))};
+		for (const RawValue &o : odd) {
+			RawStatus r = good_raw();
+			r.codec = o;
+			v = validate_status(r);
+			CHECK(v.failure == Failure::None && v.status.live && v.status.codec == Codec::None);
+		}
+		RawStatus off = good_raw(); // nothing is sent, so nothing is in use
+		off.live = RawValue::boolean(false);
+		off.codec = RawValue::string("h265");
+		CHECK(validate_status(off).status.codec == Codec::None);
+	}
 	{ // sizes
 		const int64_t bad[] = {0, -1, 7681, 100000, 9223372036854775807LL};
 		for (int64_t b : bad) {
@@ -390,7 +416,7 @@ static void test_decide()
 
 	{ // address and port problems
 		Decision d = decide(cfg(""), Observation(), t0, all);
-		CHECK_STR(d.status, "Choose the phone in the list, or type its address (the app shows it at the top left)");
+		CHECK_STR(d.status, "Choose the phone in the list, or type its address (the Bildfunk app shows it at the top left)");
 		CHECK(!d.child);
 		d = decide(cfg("bad host"), Observation(), t0, all);
 		CHECK_STR(d.status, "Phone address is not valid");
@@ -403,7 +429,7 @@ static void test_decide()
 		CHECK_STR(d.status, "Phone not reachable");
 		Observation o;
 		o.last_failure = Failure::NotMcam;
-		CHECK_STR(decide(cfg(), o, t0, all).status, "Not an NTJ MCam phone");
+		CHECK_STR(decide(cfg(), o, t0, all).status, "Not a Bildfunk phone");
 		o.last_failure = Failure::WrongApi;
 		CHECK_STR(decide(cfg(), o, t0, all).status, "Phone uses another API version");
 		o.last_failure = Failure::Invalid;
@@ -442,6 +468,31 @@ static void test_decide()
 		CHECK_STR(find(*nd.child, "url")->str, "http://192.168.1.20:8080/");
 		Decision v6 = decide(cfg("[fe80::1]"), seen(status_of(Protocol::WebRtc), t0), t0, all);
 		CHECK_STR(find(*v6.child, "url")->str, "http://[fe80::1]:8080/");
+	}
+	{ // the codec: only of a picture that this PC gets, and it changes nothing else
+		PhoneStatus st = status_of(Protocol::WebRtc);
+		CHECK(decide(cfg(), seen(st, t0), t0, all).codec == Codec::None);
+		const ChildSpec before = *decide(cfg(), seen(st, t0), t0, all).child;
+		st.codec = Codec::H265;
+		Decision d = decide(cfg(), seen(st, t0), t0, all);
+		CHECK(d.codec == Codec::H265 && *d.child == before);
+		CHECK_STR(d.status, "WebRTC, 1280 x 720");
+		CHECK(decide(cfg(), seen(st, t0), t0 + 6000, all).codec == Codec::None);
+		Availability no_browser;
+		no_browser.browser = false;
+		CHECK(decide(cfg(), seen(st, t0), t0, no_browser).codec == Codec::None);
+		st.protocol = Protocol::Srt;
+		CHECK(decide(cfg(), seen(st, t0), t0, all).codec == Codec::H265);
+		st.srt_to_you = false;
+		CHECK(decide(cfg(), seen(st, t0), t0, all).codec == Codec::None);
+
+		CHECK_STR(codec_label(Codec::None), "");
+		CHECK_STR(codec_name(Codec::Av1), "AV1");
+		CHECK_STR(codec_label(Codec::Vp9), codec_label(Codec::Vp8).replace(codec_label(Codec::Vp8).find("VP8"), 3, "VP9"));
+		CHECK_STR(status_with_codec("Tom & Ann: SRT", Codec::None), "Tom & Ann: SRT");
+		CHECK_STR(status_with_codec("Tom & Ann: SRT", Codec::H264),
+			  "Tom &amp; Ann: SRT&nbsp; <span style=\"background-color:#1a5a9e;color:#ffffff;font-weight:bold\">&nbsp;H.264&nbsp;</span>");
+		CHECK(codec_label(Codec::H265).find("background-color:#1b6e2e") != std::string::npos);
 	}
 	{ // srt
 		Decision d = decide(cfg("1.2.3.4", 10000), seen(status_of(Protocol::Srt), t0), t0, all);
@@ -1320,6 +1371,18 @@ static void test_doctor_full_ndi()
 	CHECK(s.network_down_kbps == 143000);
 	CHECK(has(warnings(s), "The phones on WebRTC and SRT send about 30 Mbps together."));
 	CHECK(arrives_whole(s));
+
+	// a phone that names a codec with NDI sends compressed NDI
+	DoctorPhone hx = ndi;
+	hx.codec = Codec::H265;
+	s = build_doctor_section({hx}, "0.1.2");
+	CHECK_STR(s.workloads[0].label, "Cam 1 (NDI, H.265)");
+	CHECK(s.network_down_kbps == 10000);
+	CHECK(has(all_notes(s), "WebRTC, SRT and compressed NDI from a phone") && !has(all_notes(s), "counted as full NDI"));
+	CHECK(arrives_whole(s));
+	DoctorNdi no_runtime;
+	no_runtime.runtime = NdiRuntime::Missing;
+	CHECK(has(all_notes(build_doctor_section({hx}, "0.1.2", no_runtime)), "the free NDI 6 Runtime is not installed"));
 }
 
 static void test_doctor_section()

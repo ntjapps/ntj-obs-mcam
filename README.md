@@ -15,7 +15,7 @@ It uses NDI® for part of this. NDI® is a registered trademark of Vizrt NDI AB,
 
 | You want to | Use this in OBS | Needs the NDI 6 Runtime |
 |---|---|---|
-| Show a phone that runs the camera app NTJ MCam | Source "NTJ MCam Phone" | Only when the phone sends NDI |
+| Show a phone that runs the camera app Bildfunk | Source "Bildfunk Phone" | Only when the phone sends NDI |
 | Show an NDI camera, or another PC that sends NDI | Source "NTJ Camera (NDI®)" | Yes |
 | Send the picture and sound of OBS to other PCs | Tools, "NTJ NDI output" | Yes |
 | See whether this PC can carry all of it | Tools, "NTJ Doctor" | No |
@@ -25,7 +25,7 @@ It uses NDI® for part of this. NDI® is a registered trademark of Vizrt NDI AB,
 
 What it does not do:
 
-- It does not contain the phone app. The app NTJ MCam is a separate app and is not public. Everything about NDI cameras and the NDI output works without the app.
+- It does not contain the phone app. The app Bildfunk is a separate app and is not public. It was called NTJ MCam before; phones with the old name work the same. This plugin keeps its name NTJ MCam. Everything about NDI cameras and the NDI output works without the app.
 - It does not contain the NDI 6 Runtime. That is free software from NDI, and you install it once.
 - It does not stream to YouTube or Instagram and it does not record. OBS does that, or the [other NTJ plugins](#together-with-the-other-ntj-plugins).
 - It sends OBS's program picture only: no preview, no single source or scene.
@@ -56,7 +56,7 @@ What it does not do:
 
   On Linux only Ubuntu 26.04 was tried. Ubuntu 24.04 has OBS 30, which is too old. **OBS from Flathub (Flatpak) is not supported**: nobody has tried the plugin there.
 - **For NDI: the free NDI 6 Runtime** (on Linux the NDI library), see [step 2](#2-install-the-ndi-6-runtime-only-for-ndi). Version 6.4 or newer is best: with older ones OBS can freeze when it stops sending NDI. WebRTC and SRT do not need it.
-- **For a phone:** the app NTJ MCam on the phone, and phone and computer on the same trusted network. WebRTC needs OBS's own Browser Source, and SRT needs OBS's own Media Source. OBS's log says which of the two your OBS has, see [Check that OBS has loaded it](#5-check-that-obs-has-loaded-it).
+- **For a phone:** the app Bildfunk on the phone, and phone and computer on the same trusted network. WebRTC needs OBS's own Browser Source, and SRT needs OBS's own Media Source. OBS's log says which of the two your OBS has, see [Check that OBS has loaded it](#5-check-that-obs-has-loaded-it).
 - **For full NDI, in or out: a network cable** and gigabit ports and cables all the way. Wi-Fi is too slow for it. See [Network](#network) for the numbers.
 
 ## Install
@@ -201,11 +201,11 @@ For somebody who looks after many PCs: `/S` after the installer's name installs 
 ### Show a phone
 
 1. Put the phone and the PC on the same network and open the app on the phone.
-2. In OBS, add a source: **"NTJ MCam Phone"**.
+2. In OBS, add a source: **"Bildfunk Phone"**.
 3. Choose the phone in the list **"Phone"**. It shows the name and the address, for example `Cam 1 (192.168.1.24)`. The list fills itself, usually within a second or two. If the phone is missing, press **"Search again"**. If it still does not come, [type the address](#type-the-address-by-hand).
 4. Leave the **SRT port on this PC (for SRT only)** at 9999. WebRTC and NDI do not use it.
 5. On the phone, pick the protocol and press "Go live". With NDI, the app sends full NDI unless you turn "Full NDI" off in it. Full NDI needs a lot of network, see [Network](#network).
-6. Press **"Refresh status"** and read the status line. It should say something like "Cam 1: SRT, 1280 x 720, 120 ms", "Cam 1: WebRTC, 1280 x 720" or "Cam 1: NDI, 1280 x 720". The 120 ms is the SRT delay that is set on the phone.
+6. Press **"Refresh status"** and read the status line. It should say something like "Cam 1: SRT, 1280 x 720, 120 ms", "Cam 1: WebRTC, 1280 x 720" or "Cam 1: NDI, 1280 x 720". The 120 ms is the SRT delay that is set on the phone. Behind it is the [codec](#the-codec-h265-or-h264) that the phone uses, when the phone says it.
 
 You can change the protocol on the phone while it is live. The old picture stays until the new one is there, for at most 5 seconds. From SRT to SRT, for example after a change of the delay, there is a short gap.
 
@@ -229,6 +229,27 @@ A typed address is never searched. When the phone gets another one, type the new
 
 **Several phones.** Add one source for each phone. Give each phone a name in the app (sending settings, "Name of this camera"), then press **"Name this source after the phone"** in OBS. The source list then shows "Cam 1", "Cam 2" and so on. If more than one phone sends SRT, give each source its own SRT port, for example 9999, 10000 and 10001.
 
+#### The codec: H.265 or H.264
+
+The codec is the way the phone compresses the picture. H.265 needs less network than H.264 for the same picture. The status line in the source's properties shows the one that is in use now, on a coloured field:
+
+| Field | Codec |
+|---|---|
+| Green | H.265 |
+| Blue | H.264 |
+| Grey | VP8, VP9 or AV1 |
+
+The name is always written on it. There is no field when the phone does not say its codec (older versions of the app), when no picture comes, and with full NDI. The list "Phone" shows the name without a colour, because OBS cannot colour the entries of a list, and only for a phone whose picture a source gets now. OBS's log and the NTJ Doctor have the name as plain text too.
+
+With **WebRTC**, phone and OBS agree on the codec by themselves:
+
+| OBS | Codec from the phone |
+|---|---|
+| 33 or newer | H.265 when the graphics chip of the PC can decode it and "Enable Browser Source Hardware Acceleration" is on (OBS Settings, Advanced). Otherwise H.264. |
+| 31 to 32.1.2 | H.264, in the better "High" profile when the phone has it |
+
+A phone with an older version of the app sends H.264 as before. **None of this was tried with a real phone.** What was seen: OBS 33.0.3 offers H.265 on a Mac with Apple Silicon, and does not on test machines without a graphics chip (Windows, Mac with Intel). The Windows and macOS files of this plugin need OBS 33 anyway.
+
 ### Show an NDI camera
 
 1. Install the NDI 6 Runtime ([step 2 above](#2-install-the-ndi-6-runtime-only-for-ndi)) and start OBS.
@@ -238,7 +259,7 @@ A typed address is never searched. When the phone gets another one, type the new
 
 The camera's sound comes with the picture. You control it in OBS's audio mixer (volume, mute).
 
-You do not need this source for a phone. "NTJ MCam Phone" uses it by itself when the phone sends NDI.
+You do not need this source for a phone. "Bildfunk Phone" uses it by itself when the phone sends NDI.
 
 ### Send OBS over NDI
 
@@ -276,7 +297,7 @@ If DistroAV is installed as well, this plugin leaves the old "NDI Source" type t
 
 ## All settings
 
-### Source "NTJ MCam Phone"
+### Source "Bildfunk Phone"
 
 | Setting | Default | What it does and when to change it |
 |---|---|---|
@@ -284,7 +305,7 @@ If DistroAV is installed as well, this plugin leaves the old "NDI Source" type t
 | Search again | button | Looks for phones again, and shows those that came while you typed an address. |
 | Phone address (port 8080) | empty | Only there with "Type the address by hand". The address that the app shows at the top left. An IP address or a name, with `:port` if the port is not 8080. A name is turned into an IPv4 address. An IPv6 address must be in square brackets. The hint on this field says where the app shows the address. |
 | SRT port on this PC (for SRT only) | 9999 | The port where this PC waits for SRT. WebRTC and NDI do not use it. The plugin tells it to the phone. Change it if another program uses 9999, or when a second phone also sends SRT: every source needs its own port. Then allow the new port in the firewall as well (UDP). |
-| (status line) | | What happens now, with the name of the phone in front. It is read when the window opens. Every change of this text is also written to OBS's log. |
+| (status line) | | What happens now, with the name of the phone in front and the [codec](#the-codec-h265-or-h264) behind it. It is read when the window opens, and again when the codec changes. Every change of this text is also written to OBS's log. |
 | Refresh status | button | Reads the status line again. |
 | Name this source after the phone | button | Gives the source in OBS the name of the phone. |
 
@@ -327,7 +348,7 @@ Also:
 ### One phone as an extra camera
 
 - Phone: SRT or WebRTC, 1280x720 at 30 pictures per second.
-- OBS: one "NTJ MCam Phone", SRT port 9999.
+- OBS: one "Bildfunk Phone", SRT port 9999.
 - No NDI 6 Runtime is needed.
 
 ### Three phones over SRT
@@ -454,7 +475,7 @@ First look at the text in the source's properties (press "Refresh status" for a 
 
 | Message | What to do |
 |---|---|
-| "Choose the phone in the list, or type its address (the app shows it at the top left)" | No phone is chosen and no address is typed yet. The same text is in OBS's log, with the name of the source. |
+| "Choose the phone in the list, or type its address (the Bildfunk app shows it at the top left)" | No phone is chosen and no address is typed yet. The same text is in OBS's log, with the name of the source. |
 | "Phone address is not valid" | Type only the address, for example `192.168.1.24` or `192.168.1.24:8080`: no `http://`, no spaces inside, no phone name. |
 | "SRT port is not valid" | Use a number from 1 to 65535. |
 | "Cannot find the phone address" | You typed a name and the network does not know it. Type the IP address. |
@@ -464,7 +485,7 @@ First look at the text in the source's properties (press "Refresh status" for a 
 | "... Allow OBS in System Settings under Privacy & Security, Local Network." | Only on macOS. macOS lets no search for phones out of OBS. Give the permission [as described above](#4-let-obs-use-the-network). |
 | "Another phone has this address now, looking for Cam 1" | The router gave the address to another phone. Its picture is not shown. If your phone is not found, open its app. After the app was removed and installed again it counts as a new phone: choose it again in the list. |
 | "Phone refused the request" | The phone answered with an error; the log shows its number. Check the address and the port, then restart the app. |
-| "Not an NTJ MCam phone" | Something else answers at this address. Check the address and the port. |
+| "Not a Bildfunk phone" | Something else answers at this address. Check the address and the port. |
 | "Phone uses another API version" | The app and the plugin do not fit together. Update both. |
 | "Phone sent invalid data" | Something else may answer at this address, so check the address and the port first. If they are right, update the app and the plugin. |
 | "Phone is not live" | Press "Go live" on the phone. |
@@ -474,7 +495,7 @@ First look at the text in the source's properties (press "Refresh status" for a 
 | "NDI is not available" or "NDI needs the free NDI 6 Runtime. ..." | Install the [NDI 6 Runtime](#2-install-the-ndi-6-runtime-only-for-ndi) and restart OBS, or choose WebRTC or SRT on the phone. |
 | "... No picture comes. Allow OBS in ... and use the same network for the phone and this computer, or choose WebRTC or SRT on the phone." | Do what it says; the text names the place for your system. The phone answers, but its NDI picture is blocked. |
 | "... The picture has stopped: ... Look at the phone, its NDI may have reached its time limit." | The phone's compressed NDI stops after 5 minutes. This is a limit of the phone app, and pressing "Go live" again does not help. Close the app completely and open it again, or use SRT or WebRTC. |
-| "OBS already has something called ... Give the phone another name in the app." | Two things in OBS cannot have the same name. Rename one of them. |
+| "OBS already has something called ... Give the phone another name in the Bildfunk app." | Two things in OBS cannot have the same name. Rename one of them. |
 
 | What you see | What to do |
 |---|---|
@@ -602,7 +623,7 @@ The rest of this page is for developers.
 
 - One thread per phone source sends `POST /api/receiver` to the phone once a second, with `{"srtPort": N, "tally": "off"}` (or `"preview"`, `"program"`), and at once when the tally changes. For a phone chosen in the list it also sends `"phone": "<id>"`; another phone that gets this only answers and does not count this PC as a receiver. It uses a small HTTP client on plain sockets (timeouts of 1 s, 3 s in total per request, answers of at most 64 KB). This HTTP interface belongs to the app and its description is not public.
 - A new address or SRT port is asked at once, or as soon as a request that is still running has ended. What the old phone said is forgotten, for the picture and for the doctor.
-- The answer is untrusted. The plugin checks `app`, `api` and every field it uses (protocol, sizes 1 to 7680, latency 0 to 10000, NDI name). The typed address is checked too (letters, digits, dots and dashes, or an IPv6 address in brackets).
+- The answer is untrusted. The plugin checks `app`, `api` and every field it uses (protocol, sizes 1 to 7680, latency 0 to 10000, NDI name). `codec` is optional: `h265`, `h264`, `vp8`, `vp9` or `av1`; anything else counts as if it was not there. The typed address is checked too (letters, digits, dots and dashes, or an IPv6 address in brackets).
 - **Finding phones.** The app announces itself with DNS-SD over mDNS as `_ntj-mcam._tcp`, with its port and, in the TXT record, `id` (32 lower-case hexadecimal digits, made at random at its first start) and `api=1`. One thread for all sources (`src/discovery.cpp`) asks for that on every adapter with an IPv4 address: at once, after 1 and 3 seconds, then every 10 seconds. It asks from a port of its own and wants the answer sent there, and also listens on the shared port 5353 where it can. On Linux and macOS that socket is bound to the address of the group (224.0.0.251), so it gets no answers that were meant for the system's own mDNS service (Avahi, mDNSResponder). It runs for 60 seconds after a settings window was opened, and as long as a chosen phone does not answer plus 15 seconds. Then it ends by itself: nothing is sent any more and no socket is open.
 - What an announcement says is untrusted (`src/mdns.cpp`): a packet with anything wrong in it is dropped, only private, link-local and loopback addresses are used, and names are cleaned before they are shown. It only fills the list and gives an address to try.
 - A source with a chosen phone keeps its id, last address and last name in the scene (`phone_id`, `phone_known_*`). An answer with another id, or with none, counts as "another phone": the picture goes at once and the phone is not told that it is on air. When the phone has not answered for 2.5 seconds, the source tries the addresses where the search has heard the id, and the one where it answered last, in turn and for 3 seconds each. Only an address where the phone has answered is saved. A typed address is in `host`, as before.
@@ -749,7 +770,7 @@ And by part:
 |---|---|---|
 | Windows DLL | Compiled and checked. The plugin was tried in the real `obs.dll` in Wine: camera to OBS to NDI output to receiver, with the OpenGL renderer. | NDI in OBS on real Windows, NDI HX on Windows, the D3D11 renderer, a graphics card |
 | Installer | In Wine only | Real Windows |
-| Phone source | On Linux with a stand-in for the phone, and with OBS's real Media Source (OBS 32.1.0) and a real SRT stream. The real Browser Source with a WebRTC connection inside the page. | A real phone, WebRTC from another device, Wi-Fi |
+| Phone source | On Linux with a stand-in for the phone, and with OBS's real Media Source (OBS 32.1.0) and a real SRT stream. The real Browser Source with a WebRTC connection inside the page. The label of the codec in the properties window of OBS 32.1.0 on Linux, in the dark and the light theme. | A real phone, WebRTC from another device, Wi-Fi |
 | Finding phones | On Linux over the loopback, with a stand-in for the phone: the list, two phones with one name, a phone that moves, another phone at the old address, wrong addresses announced for a phone, a phone that vanishes. In the real OBS, on the real port 5353, with a phone announced by the same computer. | A real phone, real Wi-Fi and routers, OBS's own settings window |
 | SRT settings (`fflags=nobuffer`, 0.5 s probing) | On one PC: first picture after about 1 second in FFmpeg and 2 seconds in OBS, no growing delay in 12 seconds | A phone on Wi-Fi |
 | NDI receiving, sending, take-over, window | In a real libobs against a stand-in for NDI's library. The real NDI 6 library (6.4.0.2) by loading it, sending and receiving by name and by address, between processes and between Windows and Linux. | A real network or Wi-Fi, a real phone or NDI camera, OBS's own window (menu, dialogs, hotkey) |

@@ -1,4 +1,4 @@
-// An own OBS source that receives one NDI camera. It is the child of "NTJ MCam Phone" for the phones, and
+// An own OBS source that receives one NDI camera. It is the child of "Bildfunk Phone" for the phones, and
 // a visible source for any other NDI camera.
 #pragma once
 

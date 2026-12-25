@@ -79,6 +79,7 @@ ValidationResult parse_status_json(const std::string &body)
 	raw.width = read_item(data, "width");
 	raw.height = read_item(data, "height");
 	raw.fps = read_item(data, "fps");
+	raw.codec = read_item(data, "codec");
 
 	raw.srt = read_item(data, "srt");
 	if (obs_data_t *srt = read_object(data, "srt")) {

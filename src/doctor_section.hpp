@@ -10,7 +10,7 @@
 
 namespace mcam {
 
-// What one "NTJ MCam Phone" source knows about its phone. The address of the phone is not in here, and must not be.
+// What one "Bildfunk Phone" source knows about its phone. The address of the phone is not in here, and must not be.
 struct DoctorPhone {
 	bool configured = false; // an address is typed
 	bool reachable = false;  // the phone answered in the last few seconds
@@ -20,17 +20,19 @@ struct DoctorPhone {
 	int width = 0;
 	int height = 0;
 	int fps = 0; // 0: the phone did not say
+	Codec codec = Codec::None; // with NDI: compressed NDI. None can also mean that the phone is too old to say it
 };
 
 // What a phone's compressed video costs on the network, from the picture size and the rate: about 10 Mbps at 1080p30,
 // 6 at 720p, 3 below that, one and a half times as much above 30 frames per second, never more than 20 Mbps. This is
-// the target of the app for WebRTC and SRT. A phone on NDI counts as full NDI (ntj::ndi::network_kbps).
+// the target of the app for WebRTC and SRT. A phone on NDI counts as full NDI (ntj::ndi::network_kbps),
+// unless it names the codec of its compressed NDI.
 int phone_bitrate_kbps(int width, int height, int fps);
 
 // What all phones together may send to this PC: the most to plan with on a gigabit port.
 constexpr int kGigabitPlanKbps = 700000;
 
-// The phones of all "NTJ MCam Phone" sources that exist now. Defined in mcam-source.cpp (libobs).
+// The phones of all "Bildfunk Phone" sources that exist now. Defined in mcam-source.cpp (libobs).
 std::vector<DoctorPhone> doctor_phones();
 
 // What the doctor is told about NDI: the runtime, the NDI cameras that are not phones, and the NDI output.

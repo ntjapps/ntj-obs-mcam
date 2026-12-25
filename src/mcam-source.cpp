@@ -8,6 +8,7 @@
 #include <memory>
 #include <algorithm>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "decision.hpp"
@@ -61,6 +62,7 @@ struct McamSource {
 	obs_source_t *pending = nullptr;
 	std::string status = "Phone not reachable";
 	std::string phone_name;
+	mcam::Codec codec = mcam::Codec::None; // of the picture that comes now
 	int hint_width = 0;
 	int hint_height = 0;
 	std::string phone_id; // the phone chosen in the list, "" when the address is typed
@@ -101,7 +103,8 @@ const char *text(const char *key, const char *fallback)
 	return (!t || std::strcmp(t, key) == 0) ? fallback : t;
 }
 
-// Tells the open settings windows that the list of phones has changed. On the search thread.
+// Tells the open settings windows that the list of phones has changed. On the search thread, and on the tick thread
+// when a phone changes its codec.
 void phones_changed()
 {
 	std::vector<obs_source_t *> refs;
@@ -221,7 +224,7 @@ void drop_child(McamSource *s, obs_source_t *&slot)
 
 const char *mcam_get_name(void *)
 {
-	return text("SourceName", "NTJ MCam Phone");
+	return text("SourceName", "Bildfunk Phone");
 }
 
 void *mcam_create(obs_data_t *settings, obs_source_t *source);
@@ -315,7 +318,7 @@ void mcam_defaults(obs_data_t *settings)
 std::string current_status(McamSource *s)
 {
 	std::lock_guard<std::mutex> lk(s->lock);
-	return s->status;
+	return mcam::status_with_codec(s->status, s->codec);
 }
 
 bool mcam_refresh_clicked(obs_properties_t *props, obs_property_t *, void *data)
@@ -346,7 +349,7 @@ bool mcam_use_name_clicked(obs_properties_t *props, obs_property_t *, void *data
 	}
 	if (obs_source_t *owner = obs_get_source_by_name(name.c_str())) {
 		if (owner != s->self) {
-			std::string taken = "OBS already has something called " + name + ". Give the phone another name in the app.";
+			std::string taken = "OBS already has something called " + name + ". Give the phone another name in the Bildfunk app.";
 			obs_property_set_description(p, taken.c_str());
 		}
 		obs_source_release(owner);
@@ -387,6 +390,19 @@ std::string phone_label(const std::string &name, const std::string &address)
 	return shown.empty() ? label : label + " (" + shown + ")";
 }
 
+// The codecs of the phones whose picture comes now, by the id of the phone.
+std::vector<std::pair<std::string, mcam::Codec>> codecs_in_use()
+{
+	std::vector<std::pair<std::string, mcam::Codec>> out;
+	std::lock_guard<std::mutex> reg(g_sources_lock);
+	for (McamSource *s : g_sources) {
+		std::lock_guard<std::mutex> lk(s->lock);
+		if (s->codec != mcam::Codec::None && !s->doctor_status.id.empty())
+			out.emplace_back(s->doctor_status.id, s->codec);
+	}
+	return out;
+}
+
 void fill_phone_list(obs_property_t *list, McamSource *s)
 {
 	obs_property_list_clear(list);
@@ -401,15 +417,24 @@ void fill_phone_list(obs_property_t *list, McamSource *s)
 		label = phone_label(s->known_name, s->known_address);
 		answers = s->doctor_reachable;
 	}
+	// The entries of a list in OBS have no colours, so only the name of the codec is there.
+	const auto codecs = codecs_in_use();
+	auto with_codec = [&codecs](const std::string &entry, const std::string &id) {
+		for (const auto &c : codecs) {
+			if (c.first == id)
+				return entry + ", " + mcam::codec_name(c.second);
+		}
+		return entry;
+	};
 	for (const mcam::FoundPhone &p : discovery().phones()) {
-		obs_property_list_add_string(list, phone_label(p.name, p.address).c_str(), p.id.c_str());
+		obs_property_list_add_string(list, with_codec(phone_label(p.name, p.address), p.id).c_str(), p.id.c_str());
 		if (p.id == chosen)
 			chosen.clear();
 	}
 	if (!chosen.empty()) {
 		if (!answers)
 			label += std::string(" ") + text("Phone.NotFound", "(not found now)");
-		obs_property_list_add_string(list, label.c_str(), chosen.c_str());
+		obs_property_list_add_string(list, with_codec(label, chosen).c_str(), chosen.c_str());
 	}
 	s->typing = false; // the window is drawn now, so nothing is missing in it
 	window_in_use(s);
@@ -448,7 +473,7 @@ obs_properties_t *mcam_properties(void *data)
 		std::lock_guard<std::mutex> lk(s->lock);
 		obs_property_set_visible(host, s->phone_id.empty());
 	}
-	obs_property_set_long_description(host, text("Host.Hint", "The app on the phone shows it at the top left, for example 192.168.1.24. An IP address or a name. Port 8080 is added by itself; type :port only if it is another one. A name is turned into an IPv4 address."));
+	obs_property_set_long_description(host, text("Host.Hint", "The Bildfunk app on the phone shows it at the top left, for example 192.168.1.24. An IP address or a name. Port 8080 is added by itself; type :port only if it is another one. A name is turned into an IPv4 address."));
 	obs_properties_add_int(props, kSrtPort, text("SrtPort", "SRT port on this PC (for SRT only)"), 1, 65535, 1);
 
 	// The label of an info text is its description, so the status goes there.
@@ -675,12 +700,16 @@ void mcam_tick(void *data, float)
 	update_tally(s, snap);
 	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
 	std::string status = d.phone_name.empty() ? d.status : d.phone_name + ": " + d.status;
-	status += ndi_problem(s, d, now);
-	status += search_problem(snap, d);
+	const std::string problem = ndi_problem(s, d, now) + search_problem(snap, d);
+	status += problem;
+	const mcam::Codec codec = problem.empty() ? d.codec : mcam::Codec::None; // no picture comes, so none is in use
+	bool codec_changed;
 	{
 		std::lock_guard<std::mutex> lk(s->lock);
 		s->status = status;
 		s->phone_name = d.phone_name;
+		codec_changed = s->codec != codec;
+		s->codec = codec;
 		s->hint_width = d.width;
 		s->hint_height = d.height;
 		s->doctor_configured = !snap.settings.address.empty() || !snap.settings.phone_id.empty();
@@ -688,6 +717,10 @@ void mcam_tick(void *data, float)
 		// empty after another address was typed: the old phone's figures are not those of the new one
 		s->doctor_status = snap.obs.last_ok ? *snap.obs.last_ok : mcam::PhoneStatus();
 	}
+	if (codec_changed)
+		phones_changed(); // an open window must not go on showing the old one
+	if (codec != mcam::Codec::None)
+		status += std::string(", ") + mcam::codec_name(codec);
 	if (status != s->logged_status) {
 		s->logged_status = status;
 		blog(LOG_INFO, "[ntj-obs-mcam] '%s': %s%s%s", obs_source_get_name(s->self), status.c_str(),
@@ -840,6 +873,7 @@ std::vector<DoctorPhone> doctor_phones()
 		p.width = s->doctor_status.width;
 		p.height = s->doctor_status.height;
 		p.fps = s->doctor_status.fps;
+		p.codec = s->doctor_status.codec;
 		out.push_back(std::move(p));
 	}
 	return out;

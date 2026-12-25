@@ -57,6 +57,57 @@ RawValue RawValue::null()
 	return r;
 }
 
+// --------------------------------------------------------------------- codec
+
+namespace {
+struct CodecInfo {
+	Codec codec;
+	const char *code; // as the phone sends it
+	const char *name;
+	const char *color;
+};
+// The same colours as in the side panel of the other NTJ plugins.
+constexpr const char *kGrey = "#4a5058";
+constexpr CodecInfo kCodecs[] = {
+	{Codec::H265, "h265", "H.265", "#1b6e2e"}, // green
+	{Codec::H264, "h264", "H.264", "#1a5a9e"}, // blue
+	{Codec::Vp8, "vp8", "VP8", kGrey},
+	{Codec::Vp9, "vp9", "VP9", kGrey},
+	{Codec::Av1, "av1", "AV1", kGrey},
+};
+} // namespace
+
+const char *codec_name(Codec c)
+{
+	for (const CodecInfo &i : kCodecs) {
+		if (i.codec == c)
+			return i.name;
+	}
+	return "";
+}
+
+std::string codec_label(Codec c)
+{
+	for (const CodecInfo &i : kCodecs) {
+		if (i.codec == c)
+			return std::string("<span style=\"background-color:") + i.color + ";color:#ffffff;font-weight:bold\">&nbsp;" + i.name +
+			       "&nbsp;</span>";
+	}
+	return std::string();
+}
+
+std::string status_with_codec(const std::string &status, Codec codec)
+{
+	const std::string label = codec_label(codec);
+	if (label.empty())
+		return status;
+	// The label makes the whole line rich text, so a name with a "&" must be written for that.
+	std::string line;
+	for (char c : status)
+		line += c == '&' ? std::string("&amp;") : std::string(1, c);
+	return line + "&nbsp; " + label;
+}
+
 // ---------------------------------------------------------------- validation
 
 static bool int_in_range(const RawValue &v, int64_t lo, int64_t hi, int &out)
@@ -138,6 +189,14 @@ ValidationResult validate_status(const RawStatus &raw)
 	// The frame rate only feeds the doctor's figures, so a missing or odd one is no reason to refuse the phone.
 	if (!int_in_range(raw.fps, 1, kMaxFps, st.fps))
 		st.fps = 0;
+
+	// Only a label, so an unknown one is no reason to refuse the phone. A phone that sends nothing uses none.
+	if (st.live && raw.codec.type == RawValue::Type::String) {
+		for (const CodecInfo &i : kCodecs) {
+			if (raw.codec.s == i.code)
+				st.codec = i.codec;
+		}
+	}
 
 	if (st.protocol == Protocol::Srt) {
 		if (raw.srt.type != RawValue::Type::Object)
@@ -429,7 +488,7 @@ static const char *failure_text(Failure f)
 	case Failure::Refused:
 		return "Phone refused the request";
 	case Failure::NotMcam:
-		return "Not an NTJ MCam phone";
+		return "Not a Bildfunk phone";
 	case Failure::WrongApi:
 		return "Phone uses another API version";
 	case Failure::Invalid:
@@ -486,7 +545,7 @@ Decision decide(const Settings &settings, const Observation &obs, int64_t now, c
 
 	if (settings.address.find_first_not_of(" \t") == std::string::npos) {
 		if (settings.phone_id.empty())
-			d.status = "Choose the phone in the list, or type its address (the app shows it at the top left)";
+			d.status = "Choose the phone in the list, or type its address (the Bildfunk app shows it at the top left)";
 		else
 			d.status = "Looking for " + (settings.phone_name.empty() ? std::string("the chosen phone") : settings.phone_name);
 		return d;
@@ -561,6 +620,7 @@ Decision decide(const Settings &settings, const Observation &obs, int64_t now, c
 		d.child = ndi_child(st);
 		break;
 	}
+	d.codec = st.codec;
 	return d;
 }
 

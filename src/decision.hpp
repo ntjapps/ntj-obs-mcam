@@ -35,6 +35,13 @@ int64_t now_ms();
 
 enum class Protocol { WebRtc, Srt, Ndi };
 
+// How the phone compresses the picture that it sends now. None: it did not say, sends nothing, or sends full NDI.
+enum class Codec { None, H265, H264, Vp8, Vp9, Av1 };
+const char *codec_name(Codec c); // "H.265"; "" for None
+// The name on a coloured field, for a text that OBS shows as rich text: H.265 green, H.264 blue, the others grey. The
+// letters are white on a dark field of their own, so that they can be read in OBS's dark and light themes alike.
+std::string codec_label(Codec c);
+
 // What OBS does with the phone's picture, told to the phone. In the order of their weight.
 enum class Tally { Off, Preview, Program };
 const char *tally_code(Tally t); // as the phone expects it
@@ -58,7 +65,7 @@ struct RawValue {
 };
 
 struct RawStatus {
-	RawValue app, api, id, name, live, protocol, width, height, fps;
+	RawValue app, api, id, name, live, protocol, width, height, fps, codec;
 	RawValue srt, srt_latency_ms, srt_to_you;
 	RawValue ndi, ndi_source;
 };
@@ -71,6 +78,7 @@ struct PhoneStatus {
 	int width = 0;
 	int height = 0;
 	int fps = 0; // 0 when the phone did not say, or said something that is not a frame rate
+	Codec codec = Codec::None;
 	int srt_latency_ms = 0;
 	bool srt_to_you = false;
 	std::string ndi_source;
@@ -163,6 +171,7 @@ struct Decision {
 	std::optional<ChildSpec> child;
 	std::string status;
 	std::string phone_name; // empty while the phone is not reachable
+	Codec codec = Codec::None; // of the picture that this PC gets, None when it gets none
 	int width = 0; // size of the phone's video, 0 when unknown
 	int height = 0;
 };
@@ -184,6 +193,9 @@ private:
 };
 
 Decision decide(const Settings &settings, const Observation &obs, int64_t now, const Availability &avail);
+
+// The status line as OBS shows it: with the label of the codec behind it, or as it is.
+std::string status_with_codec(const std::string &status, Codec codec);
 
 // Has the child a picture? width and height are what OBS reports for it.
 bool child_ready(Protocol protocol, int width, int height, int64_t age_ms);
