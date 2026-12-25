@@ -118,6 +118,8 @@ Each phone source is one `receive` workload of the size and frame rate the phone
 
 Other NDI cameras ("NTJ Camera (NDI)" and sources taken over from DistroAV) are one `receive` workload each while they are connected, with their real size and rate; how much they need on the network is not known, and a note says so. The NDI output is one `send` workload while it is switched on: `active` only while somebody is watching. Its network load is a note and not part of the upload figure, because it stays in the local network. When NDI is used and the NDI 6 Runtime is missing, too old or does not run, a warning says so.
 
+"Send program by WHIP" is one `encode` workload while it is switched on, with `"fallback_encoder":"none"`, because it never goes over to x264 by itself. Before the first connection the encoder of the card is not known, so there is only a note then. The bit rate is a note too and not part of the upload figure, because the server is normally in the local network. Neither the address nor the token is in the section.
+
 ## What is measured and how the estimate is made
 
 ### Read from OBS and the PC (no cost)

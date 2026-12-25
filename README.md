@@ -18,6 +18,7 @@ It uses NDI® for part of this. NDI® is a registered trademark of Vizrt NDI AB,
 | Show a phone that runs the camera app NTJ MCam | Source "NTJ MCam Phone" | Only when the phone sends NDI |
 | Show an NDI camera, or another PC that sends NDI | Source "NTJ Camera (NDI®)" | Yes |
 | Send the picture and sound of OBS to other PCs | Tools, "NTJ NDI output" | Yes |
+| Send the picture of OBS, compressed, to one program in the same network that takes WHIP | Tools, "Send program by WHIP" | No |
 | See whether this PC can carry all of it | Tools, "NTJ Doctor" | No |
 
 - **The phone source follows the phone.** The phone can send in three ways ("protocols"): WebRTC, SRT or NDI. The source asks the phone which one it uses and shows the right picture. When somebody changes the protocol on the phone, OBS switches by itself.
@@ -40,6 +41,8 @@ What it does not do:
 | Protocol | The way a picture travels over the network: WebRTC, SRT or NDI |
 | Full NDI | NDI with little compression. It needs a lot of network, about 113 Mbps for 1080p at 30 pictures per second. |
 | NDI HX | NDI with strong compression, about 10 Mbps for each camera |
+| WHIP | A way to hand a WebRTC picture to a server. The server gives an address and often a token. |
+| Token | A long password that the server shows. Whoever has it can send to the server. |
 | Latency | Delay. For SRT, a higher latency helps when the network is not steady. |
 | 1080p, 720p | Pictures of 1920x1080 and 1280x720 |
 
@@ -96,7 +99,7 @@ Close OBS and run the newer installer over the old one. Your scenes and settings
 1. Close OBS.
 2. Open the installed apps in the Windows settings and remove "NTJ MCam for OBS Studio".
 
-This removes only the plugin's own program files. Your scenes stay as they are, and the settings of the NDI output and the files of the NTJ Doctor stay in OBS's configuration folder. The NDI 6 Runtime is a separate program and stays too.
+This removes only the plugin's own program files. Your scenes stay as they are, and the settings of the NDI output and of Send program by WHIP (with its token) and the files of the NTJ Doctor stay in OBS's configuration folder. The NDI 6 Runtime is a separate program and stays too.
 
 ### Portable OBS, or without the installer
 
@@ -161,6 +164,21 @@ You do not need this source for a phone. "NTJ MCam Phone" uses it by itself when
 To check it, use another PC with the free NDI Tools (<https://ndi.video/>): open "Studio Monitor" and choose `COMPUTER (OBS)`. Or add an "NTJ Camera (NDI®)" source in OBS on a second PC. Both PCs must be on the same network. Windows asks about the firewall when something connects the first time: allow OBS on private networks.
 
 The receivers get OBS's program picture, the same that the stream and the recording get, and OBS's main sound mix. While nobody watches, nothing is sent and OBS is not slowed down.
+
+### Send the program by WHIP
+
+For a program on another PC (a presentation program, a media server) that takes a picture by WHIP. OBS can do this by itself only in place of the stream. This sends next to it: OBS goes on streaming and recording as before.
+
+1. In the receiving program, switch its WHIP input on. Copy its address (for example `http://192.168.1.20:8080/whip/main`) and its token.
+2. In OBS, open Tools, **"Send program by WHIP"**.
+3. Paste the **Server address** and the **Token**. Leave the bit rate at 10 Mbps and the encoder at "On the graphics card".
+4. Tick **"Send OBS's picture by WHIP"**.
+5. Read the line at the top. After a moment it says something like "Sending 1080p30, 10 Mbps, encoder NVENC. No pictures lost on this PC."
+6. Tick **"Start sending when OBS starts"** if you want it on every time, and close the window with OK.
+
+Only the picture is sent. Take the sound from the mixing desk or another way.
+
+If you also stream, start the stream first and then this, at least the first time: then you see that the graphics card has room for both. See [Known limits](#known-limits).
 
 ### Move from DistroAV
 
@@ -229,6 +247,26 @@ Also:
 - The settings are kept per PC in OBS's configuration folder for this plugin. A portable OBS uses its own folder. The hotkey is kept in the scene collection.
 - While somebody receives the output, OBS locks its video settings (size, frame rate, colour format). They unlock about 10 seconds after the last receiver has gone.
 
+### Window "Send program by WHIP" (Tools menu)
+
+| Setting | Default | What it does and when to change it |
+|---|---|---|
+| (first line) | | What happens now, see [the messages](#send-program-by-whip). |
+| Send OBS's picture by WHIP | off | Turns it on or off at once, with the address and the other settings as they stand in the window. It is always off after a start of OBS, unless the next box is ticked. |
+| Start sending when OBS starts | off | For a PC that must always send. |
+| Server address | empty | The address that the server shows, with `http://` or `https://`. Without either, `http://` is taken. |
+| Token | empty | The token that the server shows. "Bearer " in front of it is taken off. Leave it empty when the server wants none. |
+| Bit rate | 10 Mbps | From 1 to 50 Mbps, constant. 10 is good for 1080p at 30 to 60 pictures per second. Take less for Wi-Fi, more for a very lively picture. |
+| Encoder | On the graphics card (recommended) | It takes the first that works: NVENC, AMD, Quick Sync. "x264, on the processor" is only taken when you choose it here. It costs a lot of processor time, so look at the NTJ Doctor first. |
+| Use these settings | button | Uses address, token, bit rate and encoder now. Switching sending on, or closing the window with OK, does it too. While it is sending, the picture stops for a moment. |
+
+Also:
+
+- **Hotkey**: OBS Settings, Hotkeys, "Send program by WHIP on/off". No key is set at first.
+- The size and the number of pictures per second are those of OBS's output (Settings, Video).
+- The settings are kept per PC in OBS's configuration folder for this plugin (`whip_output.json`). **The token is in that file as plain text**, as OBS does it with a stream key. It is not written to OBS's log and not to the doctor's report.
+- While it sends, OBS locks its video settings, as during a stream. When you change the profile, it stops for a moment and goes on with the new settings.
+
 ## Example setups
 
 ### One phone as an extra camera
@@ -247,6 +285,12 @@ Also:
 
 - Allow all three ports in the firewall of the PC (UDP, incoming, private network).
 - Count about 6 Mbps for each phone at 720p and 10 Mbps at 1080p (rough figures, not measured). The NTJ Doctor warns above 25 Mbps for all SRT and WebRTC phones together, because Wi-Fi at home may not carry that.
+
+### The presentation PC shows OBS's program
+
+- Both PCs on the same switch, with cables. No NDI 6 Runtime is needed.
+- Presentation PC: WHIP input on.
+- OBS PC: Tools, "Send program by WHIP", address and token of the presentation PC, 10 Mbps, encoder on the graphics card, both boxes ticked.
 
 ### NDI cameras on a slow PC
 
@@ -268,7 +312,7 @@ Each plugin works alone. Install only what you need.
 
 | Plugin | What it is for |
 |---|---|
-| **ntj-obs-mcam** (this one) | Phones and NDI cameras into OBS, OBS out over NDI |
+| **ntj-obs-mcam** (this one) | Phones and NDI cameras into OBS, OBS out over NDI or WHIP |
 | [ntj-obs-vertical](https://github.com/ntjapps/ntj-obs-vertical) | A vertical picture from the program, streamed to YouTube, Instagram and others |
 | [ntj-obs-capture](https://github.com/ntjapps/ntj-obs-capture) | Records chosen cameras, sources and scenes each to a file of its own, for editing later (ISO recorder) |
 
@@ -296,7 +340,7 @@ Below that it shows:
 - **What is available**: the encoders (Quick Sync, NVENC, AMF, x264), NDI, SRT and the Browser Source.
 - **For each NTJ plugin**: share of the processor, upload, download, disk use per hour and how long the free space lasts, with cheaper choices and what they save.
 
-For this plugin it shows each phone, the connected NDI cameras and the NDI output with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. A phone on NDI is counted as full NDI, because that is what the app sends unless you turn "Full NDI" off in it, and OBS cannot tell which one arrives. With "Full NDI" off, the phone needs about a tenth of the network that the doctor shows. The doctor notes that full NDI needs a gigabit cable and is too much for most Wi-Fi. It warns when all phones together send more than about 700 Mbps, the most to plan with on a gigabit port.
+For this plugin it shows each phone, the connected NDI cameras, the NDI output and the encoder of Send program by WHIP with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. A phone on NDI is counted as full NDI, because that is what the app sends unless you turn "Full NDI" off in it, and OBS cannot tell which one arrives. With "Full NDI" off, the phone needs about a tenth of the network that the doctor shows. The doctor notes that full NDI needs a gigabit cable and is too much for most Wi-Fi. It warns when all phones together send more than about 700 Mbps, the most to plan with on a gigabit port.
 
 The buttons:
 
@@ -320,6 +364,9 @@ The figures below come from tests during development. They are a guide, not a pr
 | Sending full NDI, 1080p at 60 | 0.53 of one processor thread | the same PC |
 | NDI output on, nobody watching | OBS makes no pictures for it | by design |
 | NTJ Doctor, window closed | nothing runs | by design |
+| Send program by WHIP, on the graphics card | one more encoder on the card, little processor time | not measured |
+| Send program by WHIP, x264 | about as much as an x264 stream of the same size with the preset veryfast | not measured; the doctor gives an estimate |
+| Send program by WHIP, off | nothing runs | by design |
 
 There is no measured figure for receiving a camera yet. The doctor uses a rough estimate for it.
 
@@ -333,6 +380,8 @@ Sending full NDI, for **each** receiver (measured with one receiver; other sizes
 | 1920x1080 | 113 Mbps | 137 Mbps |
 
 This stays in your local network and does not use your internet upload.
+
+Send program by WHIP takes the bit rate that you set, 10 Mbps unless you change it, and a little more for packing. When the server is in the same network, this does not use your internet upload either.
 
 Receiving a phone over NDI: the app sends full NDI unless you turn "Full NDI" off in it. The doctor counts each NDI phone with the figures of the table above (measured when sending from OBS, not with a phone), for example 113 Mbps at 1080p and 30 pictures per second. With "Full NDI" off it is about a tenth of that. Full NDI needs a gigabit cable and is too much for most Wi-Fi. Plan with at most about 700 Mbps on a gigabit port for all phones together.
 
@@ -350,12 +399,14 @@ Receiving other NDI cameras: about 10 Mbps each with NDI HX, 100 Mbps and more w
 | Cut to a hidden NDI camera | at once with "Keep ready while hidden" | by design |
 | "Smooth instead of lowest delay" | the sound comes 48 to 108 ms before the picture | measured with the real NDI library |
 | WebRTC, switch-over | at least 1.5 s until the new picture is shown | OBS gives no sign that a web page plays, so the plugin waits |
+| Send program by WHIP | not measured | the encoder is set to its low-delay mode; the network and the receiver add their part |
+| Send program by WHIP, after a loss in the network | up to 1 s until the picture is whole again | OBS does not make a key frame when the receiver asks for one, so one is sent every second |
 
 The full delay from the lens to the OBS picture has not been measured with a real phone or camera.
 
 ## Problems and solutions
 
-First look at the text in the source's properties (press "Refresh status" for a phone, "Refresh list" for an NDI camera). For more, open OBS's log: Help, Log Files. The lines of this plugin start with `[ntj-obs-mcam]`, those of the NDI output with `[ntj-ndi-output]` and those of the doctor with `[ntj-doctor]`.
+First look at the text in the source's properties (press "Refresh status" for a phone, "Refresh list" for an NDI camera). For more, open OBS's log: Help, Log Files. The lines of this plugin start with `[ntj-obs-mcam]`, those of the NDI output with `[ntj-ndi-output]`, those of Send program by WHIP with `[ntj-whip]` and those of the doctor with `[ntj-doctor]`.
 
 ### The phone source
 
@@ -437,6 +488,30 @@ First look at the text in the source's properties (press "Refresh status" for a 
 | The video settings of OBS are grey | Somebody receives the NDI output. Turn the output off, or wait about 10 seconds after the last receiver has gone. |
 | Changes in the window are gone | The window was closed with Cancel. Use OK. |
 
+### Send program by WHIP
+
+After a failure it tries again by itself, first after 2 seconds, then less and less often, at most every 30 seconds. The line says so. Only after a wrong token it stops until you change something.
+
+| Message | What to do |
+|---|---|
+| "Sending 1080p30, 10 Mbps, encoder NVENC. No pictures lost on this PC." | All is well. |
+| "... pictures lost, because this PC could not encode fast enough." | The graphics card or the processor is too busy. OBS counts this for all its encoders together, so the stream and the recording may miss pictures too. Make something smaller. Losses in the network are not in this number: OBS does not know them. |
+| "The server does not answer. ..." | Start the program on the other PC and switch its input on. Compare the address, with the number after the colon. Allow that program in the firewall of the other PC. |
+| "Refused: the token is wrong. ..." | Copy the token again. Then press "Use these settings". |
+| "Refused: somebody else is already sending to this address. ..." | Stop the other sender. This one then connects by itself. After a broken connection it can take the server some seconds to notice that your own old connection is gone. |
+| "Refused: the server does not know this address. ..." | Copy the whole address again. |
+| "Refused by the server. ..." | OBS's log has the number of the answer, in a line with "Connect failed". The server may not take H.264. With `https://` it can also be a wrong token: the plugin cannot ask for the reason there, so it stops after three tries. |
+| "The server accepted, but the pictures do not get through. ..." | The address answers, but the picture goes another way (UDP). Allow OBS and the receiving program in the firewalls of both PCs, for private networks. |
+| "The connection was lost. ..." | Look at the cable and the other PC. |
+| "No encoder: no H.264 encoder on the graphics card is free. ..." | Something else uses all places on the card, or OBS uses a colour format that the card cannot encode (take NV12 in OBS under Settings, Advanced). Close other programs that record or stream, or choose x264. |
+| "This OBS cannot send by WHIP: its WHIP output is missing. ..." | Take OBS Studio from obsproject.com. The packages for Ubuntu do not have this part. |
+
+| What you see | What to do |
+|---|---|
+| There is no sound at the receiver | This is normal, only the picture is sent. |
+| The video settings of OBS are grey | It is sending. Turn it off to change them. |
+| OBS takes some seconds to close | The server does not answer. OBS says goodbye to it and waits, normally 8 seconds at most. |
+
 ### Installing
 
 | Message | What to do |
@@ -451,7 +526,7 @@ First look at the text in the source's properties (press "Refresh status" for a 
 | Message | What to do |
 |---|---|
 | "Late frames are not checked yet. Press Check again in 10 seconds." | Do what it says. |
-| "OBS is streaming. Stop the stream first.", "OBS is recording. Stop the recording first." or "... is working. Stop it first." | "Measure this PC" does not run next to them. Measure when nothing is live. For "NTJ MCam is working. Stop it first." untick the NDI output, or close what receives it. |
+| "OBS is streaming. Stop the stream first.", "OBS is recording. Stop the recording first." or "... is working. Stop it first." | "Measure this PC" does not run next to them. Measure when nothing is live. For "NTJ MCam is working. Stop it first." untick the NDI output, or close what receives it, and turn "Send program by WHIP" off. |
 | "Stopped because OBS started streaming or recording. Nothing was kept." or "Stopped because ... started working. Nothing was kept." | Measure again when nothing is live. |
 | "Stopped because a camera started or stopped being received. Nothing was kept." | Measure again when the cameras stay as they are. |
 | "... was receiving cameras meanwhile. ... less sure than with no camera running." | The figures can be used. For surer ones, switch the cameras off and measure again. |
@@ -485,6 +560,15 @@ First look at the text in the source's properties (press "Refresh status" for a 
 - The sound follows OBS's own sound handling and is not held back to match the picture. A receiver that plays at once can hear it a little late. The window says so from 60 ms. The stream and the recording are not affected.
 - In OBS's colour format BGRA, empty parts of the program show black at the receiver (transparency is ignored).
 
+**Send program by WHIP**
+
+- One server, one picture: OBS's program, without sound, as H.264, in the size of OBS's output.
+- It needs an encoder of its own. A graphics card has only so many places for encoders, and the driver decides how many. When this has the last one, a stream or recording that you start afterwards on the card cannot start. So try the stream, the recording and this together before a service.
+- The stream, the recording and this share the graphics card and the processor. It does not touch the others, but a PC that is too slow is too slow for all of them.
+- Losses in the network are mended by the next key frame, up to a second later. Use a cable.
+- With `http://` the token goes over the network as plain text. Use it only in a network that you trust. The picture itself is encrypted, as always with WebRTC.
+- Not every server follows WHIP in the same way. The server must take H.264 and answer within 8 seconds.
+
 **Windows**
 
 - The installer is not signed, so Windows warns about it.
@@ -516,6 +600,12 @@ The rest of this page is for developers.
 - Decision logic (status in, clock in, child and status text out) is in `src/decision.cpp`. It has no libobs calls and is unit tested.
 - The NDI Runtime is loaded at run time from the user's installation. It is never linked and never shipped. While nobody watches the NDI output, its callbacks are not attached to OBS. A receiver that has gone is waited for 10 seconds before they are taken off.
 - In OBS's colour format BGRA the NDI output sends BGRX.
+- Send program by WHIP uses OBS's own parts: the service `whip_custom`, the output `whip_output_video` and an H.264 encoder of its own on OBS's main video. No encoder or service of the stream is shared. Checked in the source of OBS 33.0.3:
+  - The service only asks for no B-frames and repeated headers, and only OBS's own window makes it do so. So the plugin sets everything: constant bit rate, a key frame every second, no B-frames, repeated headers, and the low-delay setting of each encoder.
+  - The WHIP output waits for the server in start, stop and release, up to 8 seconds each, and cannot be interrupted. So all of these happen on the thread `ntj-whip`, never on OBS's user interface thread. It is not started before the server's port accepts a connection.
+  - After any answer except 201 OBS stops for good and only its log has the number. The plugin then asks the server once more, with the token and without an offer, to learn 401, 403, 404, 409 or 503. (With `https://` it cannot.) It has its own pauses between the tries, and OBS's own reconnect is switched off.
+  - The encoder is made before the server is asked, and OBS would free the video under it when somebody changes the video settings in that moment. An empty raw video callback keeps OBS's video in place until the output runs.
+  - OBS counts a connection as started when the server has said yes. The plugin says "Sending" only when bytes go out.
 
 ### Files
 
@@ -537,12 +627,15 @@ src/ndi/runtime.*    finds and loads the NDI Runtime at run time, no libobs
 src/ndi/camera.*     the source "NTJ Camera (NDI®)" and the take-over of DistroAV's NDI source
 src/ndi/output.*     the NDI output and its window in the Tools menu
 src/ndi/output_logic.*, clock.*  decisions, texts and time handling of the above, no libobs
+src/whip/output.*    "Send program by WHIP" and its window in the Tools menu
+src/whip/logic.*     address, encoder settings, pauses and texts of the above, no libobs
 third_party/ndi-headers/  NDI's own headers (MIT licence), nothing else of the NDI SDK
 src/doctor/          the NTJ Doctor module, copied unchanged into every NTJ plugin (docs/doctor.md)
 data/locale/en-US.ini
 tests/unit_tests.cpp, tests/headless_test.cpp, tests/srt_test.cpp, tests/fake_phone.py
 tests/doctor_unit_tests.cpp, tests/doctor_headless_test.cpp, tests/fake_frontend.cpp, tests/check.hpp
 tests/ndi_*_test.cpp, tests/fake_ndi.*  tests of the NDI parts, on a stand-in for NDI's library
+tests/whip_*_test.cpp, tests/fake_whip.py  tests of "Send program by WHIP", against a fake WHIP server
 docs/doctor.md       contract of the doctor sections
 installer/windows.nsi  Windows installer (NSIS)
 docker/              scripts that run inside the build containers
@@ -574,6 +667,7 @@ In an Ubuntu 26.04 container (OBS 32.1.0 packages):
 3. Runs `tests/ndi_camera_test.cpp` and `tests/ndi_output_test.cpp` in a real libobs, on a stand-in for NDI's library (`tests/fake_ndi.cpp`): receiving, picture and sound, losing and finding the camera, taking over DistroAV's source (also when DistroAV loads first), sending, receivers coming and going, the window. Then `tests/headless_test.cpp`: the built `.so` is loaded into a real libobs under Xvfb (video and audio threads running) and driven against `tests/fake_phone.py`. Instead of the Browser, Media and NDI sources of OBS, the test registers stand-ins with the same ids. They record the settings they are created with and report a picture after a delay.
 4. Runs `tests/srt_test.cpp`: the plugin with OBS's real Media Source and a real SRT stream from ffmpeg. The picture and the sound (a sine as AAC mono 48 kHz, checked in OBS's mix) must arrive, follow a new size, a switch to WebRTC and back, and come back after 3 seconds without the phone.
 5. Runs `tests/doctor_unit_tests.cpp` (JSON and section checks, privacy, estimate, verdict, measuring plan) and `tests/doctor_headless_test.cpp`, twice (the menu owner is this plugin, or a newer copy of the doctor): real libobs and OBS's x264 encoder, a stand-in for the OBS user interface, two other plugins with good and broken sections, a real small measurement (with OBS's settings folder as in portable mode), cancelling, a measurement next to received cameras, a plugin that starts working or OBS that starts streaming during a measurement, closing the window or OBS during a measurement, and the stream settings of OBS's Advanced output (the preset and bitrate in `streamEncoder.json`).
+6. After the NDI tests it runs `tests/whip_output_test.cpp`: Send program by WHIP in a real libobs with x264, against `tests/fake_whip.py`, which takes the picture, refuses it (401, 409, 422, 503), answers slowly or never. OBS records all the time, and afterwards every picture of the recording must be there. Ubuntu's OBS has no WHIP output, so a stand-in with the same behaviour takes its place. The test can also run with OBS's real one, see the top of the file. `tests/whip_logic_test.cpp` checks the address, the token, the encoder settings, the pauses and the texts.
 
 ### What `build.sh windows` does
 
@@ -614,6 +708,7 @@ Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also c
 | Phone source | On Linux with a stand-in for the phone, and with OBS's real Media Source (OBS 32.1.0) and a real SRT stream | A real phone, the real Browser Source, Wi-Fi |
 | SRT settings (`fflags=nobuffer`, 0.5 s probing) | On one PC: first picture after about 1 second in FFmpeg and 2 seconds in OBS, no growing delay in 12 seconds | A phone on Wi-Fi |
 | NDI receiving, sending, take-over, window | In a real libobs against a stand-in for NDI's library. The real NDI 6 library (6.4.0.2) by loading it, sending and receiving by name and by address, between processes and between Windows and Linux. | A real network or Wi-Fi, a real phone or NDI camera, OBS's own window (menu, dialogs, hotkey) |
+| Send program by WHIP | On Linux, in a real libobs while it records: against a fake server with a stand-in for OBS's WHIP output (OBS 32.1.0), and once with the real WHIP output, built from the source of OBS 33.0.3, in OBS 33.0.3 against a real WebRTC receiver (aiortc) on the same PC. Sending, 401, 409, 422, 503, a slow and a silent server, a broken connection, profile change, closing OBS. The Windows code was compiled. | OBS on Windows, its own window, every encoder on a graphics card and how many places a card has, next to a real stream, a real network, `https://`, the delay, a whole service long, other receivers |
 | NTJ Doctor | On Linux with real libobs and x264, and a stand-in for OBS's menu and window | OBS on Windows (also the graphics adapter name and the low priority of the measurement there); Quick Sync, AMF and NVENC on real hardware |
 
 The doctor never tries NVENC: its soft encoder asks OBS for the mix of its video, and OBS crashes when it gets a video of our own.
