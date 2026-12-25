@@ -637,6 +637,31 @@ static void test_multicast()
 	close(fd);
 }
 
+static void test_refused()
+{
+	Responder net;
+	{
+		Discovery d(quick(net));
+		CHECK(!d.refused());
+		d.lease(60000);
+		CHECK(eventually([&] { return d.rounds() >= 2; }));
+		CHECK(!d.refused());
+	}
+	DiscoveryOptions o = quick(net);
+	o.group = "255.255.255.255"; // the system lets nothing out to there without being asked for it first
+	Discovery d(o);
+	d.lease(60000);
+	CHECK(eventually([&] { return d.refused(); }));
+	CHECK(eventually([&] { return d.rounds() >= 3; })); // and it goes on trying
+	CHECK(d.refused());
+	DiscoveryOptions none = quick(net);
+	none.adapters = [] { return std::vector<std::string>{}; };
+	Discovery nowhere(none);
+	nowhere.lease(60000);
+	CHECK(eventually([&] { return nowhere.rounds() >= 2; }));
+	CHECK(!nowhere.refused()); // no network is something else
+}
+
 static void test_stop_with_a_stuck_system()
 {
 	Responder net;
@@ -680,6 +705,7 @@ void test_discovery()
 	test_limits_and_adapters();
 	test_wanted_when_full();
 	test_multicast();
+	test_refused();
 	test_stop_with_a_stuck_system();
 #endif
 }

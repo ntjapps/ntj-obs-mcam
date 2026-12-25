@@ -60,6 +60,8 @@ public:
 
 	bool running() const;
 	uint64_t rounds() const; // how often it has asked
+	// The system did not let the last question out on any adapter. macOS does this to a program that may not use the local network.
+	bool refused() const;
 
 	// For good: a later lease does nothing. Waits up to `wait_ms` for the thread; true when it has ended. A thread that
 	// is stuck in a call of the system is let go, it only touches its own state.

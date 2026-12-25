@@ -608,6 +608,50 @@ void follow_phone(McamSource *s, mcam::Snapshot &snap, int64_t now)
 	snap = s->poller->snapshot();
 }
 
+// macOS says nothing to a program that may not use the local network, it only lets nothing out.
+std::string search_problem(const mcam::Snapshot &snap, const mcam::Decision &d)
+{
+#ifdef __APPLE__
+	const bool searches = !snap.settings.phone_id.empty() || snap.settings.address.empty();
+	if (searches && !d.child && !snap.obs.last_ok && discovery().running() && discovery().refused())
+		return ". Allow OBS in System Settings under Privacy & Security, Local Network.";
+#else
+	(void)snap;
+	(void)d;
+#endif
+	return std::string();
+}
+
+// OBS's Browser Source starts its browser in the thread that makes the first one. On macOS that has to be OBS's main thread, or no
+// page is ever loaded; this source makes its browser in the video thread. So the browser is started first, as OBS does it for its
+// own windows with web pages. True when a Browser Source can be made now.
+bool browser_started()
+{
+#ifdef __APPLE__
+	enum { No, Asked, Yes };
+	static std::atomic<int> state{No};
+	int expected = No;
+	if (state.compare_exchange_strong(expected, Asked)) {
+		obs_queue_task(
+			OBS_TASK_UI,
+			[](void *) {
+				obs_module_t *module = obs_get_module("obs-browser");
+				void *lib = module ? obs_get_module_lib(module) : nullptr;
+				auto start = lib ? reinterpret_cast<void (*)()>(os_dlsym(lib, "obs_browser_initialize")) : nullptr;
+				if (start)
+					start(); // does nothing when it runs already
+				else
+					blog(LOG_WARNING, "[ntj-obs-mcam] cannot start OBS's browser; WebRTC may show no picture");
+				state = Yes;
+			},
+			nullptr, false);
+	}
+	return state == Yes;
+#else
+	return true;
+#endif
+}
+
 void mcam_tick(void *data, float)
 {
 	auto *s = static_cast<McamSource *>(data);
@@ -632,6 +676,7 @@ void mcam_tick(void *data, float)
 	mcam::Decision d = mcam::decide(snap.settings, snap.obs, now, availability());
 	std::string status = d.phone_name.empty() ? d.status : d.phone_name + ": " + d.status;
 	status += ndi_problem(s, d, now);
+	status += search_problem(snap, d);
 	{
 		std::lock_guard<std::mutex> lk(s->lock);
 		s->status = status;
@@ -655,6 +700,9 @@ void mcam_tick(void *data, float)
 						  static_cast<int>(obs_source_get_height(s->pending)),
 						  now - s->switcher.pending_since());
 	}
+
+	if (d.child && d.child->protocol == mcam::Protocol::WebRtc && !browser_started())
+		return; // what is shown now stays until then
 
 	mcam::SwitchOps ops = s->switcher.tick(d.child, now, pending_ready);
 

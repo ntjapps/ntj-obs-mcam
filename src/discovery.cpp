@@ -100,8 +100,10 @@ public:
 		}
 	}
 
-	void ask(const std::string &question)
+	// False when the system took the question on no adapter at all.
+	bool ask(const std::string &question)
 	{
+		const bool tried = !asking_.empty();
 		for (auto it = asking_.begin(); it != asking_.end();) {
 			const auto n = sendto(it->second, question.data(), static_cast<int>(question.size()), 0,
 					      reinterpret_cast<const sockaddr *>(&to_), sizeof(to_));
@@ -113,6 +115,7 @@ public:
 				++it;
 			}
 		}
+		return !tried || !asking_.empty();
 	}
 
 	std::vector<Packet> wait(int ms)
@@ -324,6 +327,7 @@ struct Discovery::Impl {
 	std::vector<FoundPhone> told; // the list at the last callback
 	bool read_another = false; // since then phones() gave another list, so some window does not show `told`
 	std::atomic<uint64_t> rounds{0};
+	std::atomic<bool> refused{false};
 
 	void forget_old(int64_t now)
 	{
@@ -441,7 +445,7 @@ static void search(Discovery::Impl &d)
 		}
 		if (now >= next_question) {
 			sockets.refresh();
-			sockets.ask(question);
+			d.refused = !sockets.ask(question);
 			d.rounds++;
 			next_question = now + (asked < o.first_gaps_ms.size() ? o.first_gaps_ms[asked] : o.gap_ms);
 			asked++;
@@ -571,6 +575,11 @@ bool Discovery::running() const
 {
 	std::lock_guard<std::mutex> lk(impl_->m);
 	return impl_->running;
+}
+
+bool Discovery::refused() const
+{
+	return impl_->refused;
 }
 
 uint64_t Discovery::rounds() const

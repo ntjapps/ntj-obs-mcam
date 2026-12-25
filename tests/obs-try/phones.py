@@ -5,7 +5,8 @@ There are two sources "NTJ MCam Phone" in the scene:
   "Typed"  has the address of the first phone, which can change its protocol. Its web page is a real WebRTC
            connection, but inside the page: it shows that the Browser Source of this OBS can do WebRTC, not that a phone gets through.
   "Found"  has only the id of the second phone, as after a start on another network. The plugin has to find it with mDNS, on the
-           real port 5353. On macOS the system's own mDNS service announces it, elsewhere this program does.
+           real port 5353. On macOS the system's own mDNS service announces it, elsewhere this program does. macOS 15 also asks
+           whether OBS may use the local network: this program chooses "Allow" there, as the README tells the user to do.
 What OBS has no source for must be said, not tried. There is no NDI on the machines that run this, so the plugin has to say that.
 
 Written for a build machine: it writes a scene into the settings of OBS.
@@ -109,6 +110,61 @@ def announce(phone, ip):
     return None
 
 
+ALLOW = """
+tell application "System Events"
+  repeat with p in (every process whose name is "UserNotificationCenter")
+    repeat with w in (every window of p)
+      set said to ""
+      repeat with t in (every static text of w)
+        set said to said & (value of t as text) & " "
+      end repeat
+      if said contains "OBS" and said contains "local network" then
+        click button "Allow" of w
+        return "allowed: " & said
+      end if
+    end repeat
+  end repeat
+end tell
+return ""
+"""
+
+
+def run_quiet(*command):
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=False)
+        return (done.stdout + done.stderr).decode(errors="replace").strip()
+    except subprocess.TimeoutExpired:
+        return "%s did not end" % command[0]
+
+
+def answer_macos():
+    """Only the question about OBS and the local network is answered. Machines for builds are thrown away afterwards."""
+    said = ""
+    while not said.startswith("allowed"):
+        now = run_quiet("/usr/bin/osascript", "-e", ALLOW)
+        if now and now != said:
+            print("     macOS: " + now)
+        said = now
+        time.sleep(1)
+
+
+def why_not_found():
+    """For the log of a run that failed: can this program find the phone, and what does macOS say?"""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind((own_address(), 0))
+        s.settimeout(3)
+        s.sendto(struct.pack(">6H", 0, 0, 1, 0, 0, 0) + fake_phone.dns_name(fake_phone.SERVICE) + struct.pack(">HH", 12, 0x8001), (GROUP, 5353))
+        try:
+            data, sender = s.recvfrom(9000)
+            print("     asked from here: %d bytes from %s:%d" % (len(data), *sender))
+        except OSError as error:
+            print("     asked from here: %s" % error)
+    if sys.platform == "darwin":
+        print(run_quiet("/usr/bin/osascript", "-e", 'tell application "System Events" to get {name, name of windows} of (every process whose (count of windows) > 0)'))
+        print("\n".join(run_quiet("/usr/bin/log", "show", "--last", "3m", "--style", "compact", "--predicate",
+                                  'eventMessage CONTAINS[c] "local network"').splitlines()[-25:]))
+
+
 def obs_log():
     new = sorted(set(LOGS.glob("*.txt")) - OLD_LOGS) if LOGS.is_dir() else []
     return new[-1].read_text(encoding="utf-8", errors="replace") if new else ""
@@ -177,6 +233,8 @@ def main(check, first_protocol):
     service = announce(phones[1], own_address())
     write_scene(phones[1])
     print("ready", flush=True)
+    if sys.platform == "darwin":
+        threading.Thread(target=answer_macos, daemon=True).start()
     try:
         line = wait("the plugin says what this OBS has",
                     lambda: re.search(r"Browser Source \(for WebRTC\): (yes|no), Media Source \(for SRT\): (yes|no)", obs_log()), 90)

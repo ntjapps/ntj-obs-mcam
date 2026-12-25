@@ -18,8 +18,9 @@ def check(phones, browser, media):
     else:
         p.wait("WebRTC: the source says that this OBS has no Browser Source", p.says("Typed", "Phone A: Browser Source is not available"), 20)
 
-    p.wait("the second phone is found with mDNS", lambda: any(
-        r["phone"] == second.status["id"] for r in list(second.log["receiver"])), 40)
+    if not p.wait("the second phone is found with mDNS", lambda: any(
+            r["phone"] == second.status["id"] for r in list(second.log["receiver"])), 40):
+        p.why_not_found()
     p.wait("the second phone: the source shows its name", lambda: "'Found': Phone B: " in p.obs_log(), 20)
 
     p.set_phone(first, protocol="ndi", ndi={"source": "PHONE (NTJ MCam)"})
