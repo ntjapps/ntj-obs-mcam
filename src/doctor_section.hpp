@@ -22,13 +22,13 @@ struct DoctorPhone {
 	int fps = 0; // 0: the phone did not say
 };
 
-// What the phone's video costs on the network, from the picture size and the rate: about 10 Mbps at 1080p30, 6 at
-// 720p, 3 below that, one and a half times as much above 30 frames per second, never more than 20 Mbps. This is the
-// target of the app for WebRTC, SRT and NDI HX3.
+// What a phone's compressed video costs on the network, from the picture size and the rate: about 10 Mbps at 1080p30,
+// 6 at 720p, 3 below that, one and a half times as much above 30 frames per second, never more than 20 Mbps. This is
+// the target of the app for WebRTC and SRT. A phone on NDI counts as full NDI (ntj::ndi::network_kbps).
 int phone_bitrate_kbps(int width, int height, int fps);
 
-// Estimate of full NDI for the note: far above 100 Mbps.
-constexpr int kFullNdiMbps = 100;
+// What all phones together may send to this PC: the most to plan with on a gigabit port.
+constexpr int kGigabitPlanKbps = 700000;
 
 // The phones of all "NTJ MCam Phone" sources that exist now. Defined in mcam-source.cpp (libobs).
 std::vector<DoctorPhone> doctor_phones();

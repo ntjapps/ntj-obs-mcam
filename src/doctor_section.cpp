@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "ndi/output_logic.hpp"
+
 namespace mcam {
 
 namespace {
@@ -20,6 +22,15 @@ const char *protocol_name(Protocol p)
 std::string mbps(double kbps)
 {
 	return std::to_string(static_cast<int>(kbps / 1000.0 + 0.5)) + " Mbps";
+}
+
+// What one phone takes on this PC's network. Neither the phone nor the NDI library says whether its NDI is
+// compressed, so NDI counts as full NDI, the app's default: the higher figure.
+int phone_network_kbps(Protocol p, int width, int height, int fps)
+{
+	if (p == Protocol::Ndi)
+		return static_cast<int>(ntj::ndi::network_kbps(width, height, fps, 1));
+	return phone_bitrate_kbps(width, height, fps);
 }
 
 } // namespace
@@ -116,8 +127,15 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 	s.contract = kContract;
 
 	int configured = 0, reachable = 0, live = 0;
-	bool any_ndi = false, any_other = false;
-	double down_kbps = 0;
+	bool any_ndi = false;
+	double down_kbps = 0, other_kbps = 0; // all phones, and those on WebRTC or SRT
+	auto count_download = [&](Protocol protocol, int kbps) {
+		down_kbps += kbps;
+		if (protocol == Protocol::Ndi)
+			any_ndi = true;
+		else
+			other_kbps += kbps;
+	};
 	int index = 0;
 	for (const DoctorPhone &p : phones) {
 		index++;
@@ -130,8 +148,8 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 			// picture, or with 1280x720 at 30 when nothing is known. It is not running, so it is only planned.
 			int uw = p.width > 0 && p.height > 0 ? p.width : 1280, uh = p.width > 0 && p.height > 0 ? p.height : 720;
 			int ufps = p.fps > 0 ? p.fps : 30;
-			int ukbps = phone_bitrate_kbps(uw, uh, ufps);
-			down_kbps += ukbps;
+			int ukbps = phone_network_kbps(p.protocol, uw, uh, ufps);
+			count_download(p.protocol, ukbps);
 			Workload u;
 			u.kind = Kind::Receive;
 			u.label = who + " (" + protocol_name(p.protocol) + ", off now)";
@@ -151,12 +169,8 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 		if (p.live)
 			live++;
 		int fps = p.fps > 0 ? p.fps : 30;
-		int kbps = phone_bitrate_kbps(p.width, p.height, fps);
-		down_kbps += kbps;
-		if (p.protocol == Protocol::Ndi)
-			any_ndi = true;
-		else
-			any_other = true;
+		int kbps = phone_network_kbps(p.protocol, p.width, p.height, fps);
+		count_download(p.protocol, kbps);
 
 		Workload w;
 		w.kind = Kind::Receive;
@@ -173,7 +187,9 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 			s.notes.push_back({Level::Advice, who + " did not say its frame rate. 30 frames per second is assumed."});
 		else if (p.fps > 35)
 			s.notes.push_back({Level::Advice, who + " sends " + std::to_string(p.fps) +
-								  " frames per second. 30 is enough for most shows and costs about half."});
+								  " frames per second. 30 is enough for most shows and " +
+								  (p.protocol == Protocol::Ndi ? "takes about half the processor time."
+											       : "costs about half.")});
 	}
 
 	if (configured == 0) {
@@ -187,17 +203,22 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 
 	s.network_down_kbps = down_kbps;
 	s.network_up_kbps = 0; // phones are only received from
-	if (any_other)
+	if (other_kbps > 0)
 		s.notes.push_back({Level::Ok, "WebRTC and SRT from a phone are about 10 Mbps at 1080p and 30 frames per second, "
 					      "at most 20 Mbps."});
 	if (any_ndi) {
-		s.notes.push_back({Level::Advice, "NDI HX3 is about 10 Mbps. The phone does not tell OBS which NDI it sends. "
-						  "Full NDI is far above " + std::to_string(kFullNdiMbps) +
-						  " Mbps. Full NDI does not fit through a home router."});
+		s.notes.push_back({Level::Advice, "A phone on NDI is counted as full NDI, the app's default: it needs a gigabit "
+						  "cable and is too much for most Wi-Fi. With \"Full NDI\" turned off in the app it "
+						  "is about a tenth of that."});
 	}
 	add_ndi(s, ndi, any_ndi);
-	if (down_kbps > 25000)
-		s.notes.push_back({Level::Warning, "The phones send about " + mbps(down_kbps) +
+	if (down_kbps > kGigabitPlanKbps)
+		s.notes.push_back({Level::Warning, "The phones send about " + mbps(down_kbps) + " together. Plan with at most about " +
+							   mbps(kGigabitPlanKbps) +
+							   " on a gigabit port: use fewer phones, a smaller picture, or SRT or WebRTC."});
+	else if (other_kbps > 25000)
+		s.notes.push_back({Level::Warning, std::string(any_ndi ? "The phones on WebRTC and SRT" : "The phones") + " send about " +
+							   mbps(other_kbps) +
 							   " together. Wi-Fi at home may not carry that; use fewer phones or a smaller picture."});
 	return s;
 }

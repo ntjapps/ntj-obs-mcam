@@ -129,7 +129,7 @@ For somebody who looks after many PCs: `/S` after the installer's name installs 
 2. In OBS, add a source: **"NTJ MCam Phone"**.
 3. Type the **Phone address**. The app shows it at the top left, for example `Cam 1 (192.168.1.24:8080)`. Type only the part in brackets.
 4. Leave the **SRT port on this PC** at 9999.
-5. On the phone, pick the protocol and press "Go live".
+5. On the phone, pick the protocol and press "Go live". With NDI, the app sends full NDI unless you turn "Full NDI" off in it. Full NDI needs a lot of network, see [Network](#network).
 6. Press **"Refresh status"** and read the status line. It should say something like "Cam 1: SRT, 1280 x 720, 120 ms", "Cam 1: WebRTC, 1280 x 720" or "Cam 1: NDI, 1280 x 720". The 120 ms is the SRT delay that is set on the phone.
 
 You can change the protocol on the phone while it is live. The old picture stays until the new one is there, for at most 5 seconds. From SRT to SRT, for example after a change of the delay, there is a short gap.
@@ -246,7 +246,7 @@ Also:
 | Cam 3 | 10001 |
 
 - Allow all three ports in the firewall of the PC (UDP, incoming, private network).
-- Count about 6 Mbps for each phone at 720p and 10 Mbps at 1080p (rough figures, not measured). The NTJ Doctor warns above 25 Mbps for all phones together, because Wi-Fi at home may not carry that.
+- Count about 6 Mbps for each phone at 720p and 10 Mbps at 1080p (rough figures, not measured). The NTJ Doctor warns above 25 Mbps for all SRT and WebRTC phones together, because Wi-Fi at home may not carry that.
 
 ### NDI cameras on a slow PC
 
@@ -296,7 +296,7 @@ Below that it shows:
 - **What is available**: the encoders (Quick Sync, NVENC, AMF, x264), NDI, SRT and the Browser Source.
 - **For each NTJ plugin**: share of the processor, upload, download, disk use per hour and how long the free space lasts, with cheaper choices and what they save.
 
-For this plugin it shows each phone, the connected NDI cameras and the NDI output with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. When a phone sends NDI, it notes that full NDI does not fit through a home router.
+For this plugin it shows each phone, the connected NDI cameras and the NDI output with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. A phone on NDI is counted as full NDI, because that is what the app sends unless you turn "Full NDI" off in it, and OBS cannot tell which one arrives. With "Full NDI" off, the phone needs about a tenth of the network that the doctor shows. The doctor notes that full NDI needs a gigabit cable and is too much for most Wi-Fi. It warns when all phones together send more than about 700 Mbps, the most to plan with on a gigabit port.
 
 The buttons:
 
@@ -334,9 +334,11 @@ Sending full NDI, for **each** receiver (measured with one receiver; other sizes
 
 This stays in your local network and does not use your internet upload.
 
+Receiving a phone over NDI: the app sends full NDI unless you turn "Full NDI" off in it. The doctor counts each NDI phone with the figures of the table above (measured when sending from OBS, not with a phone), for example 113 Mbps at 1080p and 30 pictures per second. With "Full NDI" off it is about a tenth of that. Full NDI needs a gigabit cable and is too much for most Wi-Fi. Plan with at most about 700 Mbps on a gigabit port for all phones together.
+
 Receiving a phone over WebRTC or SRT, as rough figures that the doctor uses (not measured): about 3 Mbps below 720p, 6 Mbps at 720p and 10 Mbps at 1080p, 1.5 times that above 35 pictures per second, and at most 20 Mbps.
 
-Receiving NDI cameras: about 10 Mbps each with NDI HX, 100 Mbps and more with full NDI (rough figures).
+Receiving other NDI cameras: about 10 Mbps each with NDI HX, 100 Mbps and more with full NDI (rough figures).
 
 ### Delay
 

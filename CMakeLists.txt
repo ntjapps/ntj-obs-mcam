@@ -24,7 +24,7 @@ if(NOT WIN32)
   # Each plugin has its own copy of the doctor; none may be taken for another one's.
   target_compile_options(mcam_core PRIVATE -fvisibility=hidden)
 endif()
-target_link_libraries(mcam_core PUBLIC Threads::Threads doctor_core)
+target_link_libraries(mcam_core PUBLIC Threads::Threads doctor_core ndi_core)
 if(WIN32)
   target_link_libraries(mcam_core PUBLIC ws2_32)
 endif()

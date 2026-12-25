@@ -16,6 +16,7 @@
 #endif
 
 #include "../src/decision.hpp"
+#include "../src/doctor/estimate.hpp"
 #include "../src/doctor/section.hpp"
 #include "../src/doctor_section.hpp"
 #include "../src/http.hpp"
@@ -1058,6 +1059,83 @@ static void test_fps_of_the_phone()
 	}
 }
 
+static std::string warnings(const ntj::doctor::Section &s)
+{
+	std::string out;
+	for (const auto &n : s.notes)
+		if (n.level == ntj::doctor::Level::Warning)
+			out += n.text + "\n";
+	return out;
+}
+
+// What the doctor gets is what was built: no note is too long and cut.
+static bool arrives_whole(const ntj::doctor::Section &s)
+{
+	ntj::doctor::ParseResult p = ntj::doctor::parse_section(ntj::doctor::section_to_json(s), "mcam");
+	if (!p.ok || !p.problems.empty() || p.section.notes.size() != s.notes.size())
+		return false;
+	for (size_t i = 0; i < s.notes.size(); i++)
+		if (p.section.notes[i].text != s.notes[i].text)
+			return false;
+	return true;
+}
+
+static void test_doctor_full_ndi()
+{
+	const DoctorPhone ndi = phone_for_doctor(Protocol::Ndi, 1920, 1080, 30);
+	const DoctorPhone srt = phone_for_doctor(Protocol::Srt, 1920, 1080, 30);
+
+	// the measured figures of full NDI for the phone's size and rate
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 30)}, "0.1.0").network_down_kbps == 75000);
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 0)}, "0.1.0").network_down_kbps == 75000);
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1080, 1920, 30)}, "0.1.0").network_down_kbps == 113000);
+	ntj::doctor::Section s = build_doctor_section({phone_for_doctor(Protocol::Ndi, 1920, 1080, 60)}, "0.1.0");
+	CHECK(s.network_down_kbps == 137000);
+	CHECK(has(all_notes(s), "30 is enough for most shows and takes about half the processor time."));
+
+	// receiving costs the processor the same, whatever the kind of video
+	ntj::doctor::Context ctx;
+	ctx.cores = 4;
+	const double ndi_cpu = ntj::doctor::impact_of(build_doctor_section({ndi}, "0.1.0"), ctx).cpu_percent;
+	CHECK(ndi_cpu > 0);
+	CHECK(ndi_cpu == ntj::doctor::impact_of(build_doctor_section({srt}, "0.1.0"), ctx).cpu_percent);
+
+	// a phone that is off now and was on NDI is planned as full NDI too
+	DoctorPhone off = ndi;
+	off.reachable = false;
+	s = build_doctor_section({off}, "0.1.0");
+	CHECK(s.network_down_kbps == 113000);
+	CHECK(has(all_notes(s), "counted as full NDI"));
+	DoctorNdi missing;
+	missing.runtime = NdiRuntime::Missing;
+	CHECK(has(warnings(build_doctor_section({off}, "0.1.0", missing)), "NDI 6 Runtime is not installed"));
+
+	// four phones fit on a gigabit port, and full NDI alone does not set off the Wi-Fi warning of WebRTC and SRT
+	s = build_doctor_section({ndi, ndi, ndi, ndi}, "0.1.0");
+	CHECK(s.network_down_kbps == 452000);
+	CHECK(warnings(s).empty());
+	CHECK(s.notes.size() == 1 && arrives_whole(s));
+
+	// above 700 Mbps the gigabit port is too small: from the seventh phone at 1080p30
+	std::vector<DoctorPhone> many(6, ndi);
+	CHECK(warnings(build_doctor_section(many, "0.1.0")).empty());
+	many.push_back(ndi);
+	s = build_doctor_section(many, "0.1.0");
+	CHECK(s.network_down_kbps == 791000);
+	CHECK(has(warnings(s), "The phones send about 791 Mbps together. Plan with at most about 700 Mbps on a gigabit port"));
+	CHECK(arrives_whole(s));
+
+	// mixed: the total has both, the Wi-Fi warning counts WebRTC and SRT only
+	s = build_doctor_section({ndi, srt, srt}, "0.1.0");
+	CHECK(s.network_down_kbps == 133000);
+	CHECK(warnings(s).empty());
+	CHECK(has(all_notes(s), "WebRTC and SRT from a phone") && has(all_notes(s), "counted as full NDI"));
+	s = build_doctor_section({ndi, srt, srt, srt}, "0.1.0");
+	CHECK(s.network_down_kbps == 143000);
+	CHECK(has(warnings(s), "The phones on WebRTC and SRT send about 30 Mbps together."));
+	CHECK(arrives_whole(s));
+}
+
 static void test_doctor_section()
 {
 	CHECK_EQ(phone_bitrate_kbps(1920, 1080, 30), 10000);
@@ -1109,14 +1187,16 @@ static void test_doctor_section()
 	CHECK(!has(all_notes(s), "Full NDI"));
 	CHECK(s.notes.size() == 1 && s.notes[0].level == ntj::doctor::Level::Ok);
 
-	// NDI: HX3 is about 10 Mbps, full NDI does not fit through a home router
+	// NDI counts as full NDI, the app's default
 	DoctorPhone ndi = phone_for_doctor(Protocol::Ndi, 1920, 1080, 30, false);
 	s = build_doctor_section({ndi}, "0.1.0");
 	CHECK_STR(s.state, "1 phone reached, 0 live.");
 	CHECK(!s.workloads[0].active);
-	CHECK(s.network_down_kbps == 10000);
-	CHECK(has(all_notes(s), "NDI HX3 is about 10 Mbps"));
-	CHECK(has(all_notes(s), "Full NDI does not fit through a home router."));
+	CHECK(s.network_down_kbps == 113000);
+	CHECK_EQ(s.workloads[0].bitrate_kbps, 113000);
+	CHECK(s.notes.size() == 1 && s.notes[0].level == ntj::doctor::Level::Advice);
+	CHECK(has(all_notes(s), "counted as full NDI, the app's default: it needs a gigabit cable and is too much for most Wi-Fi."));
+	CHECK(has(all_notes(s), "With \"Full NDI\" turned off in the app it is about a tenth of that."));
 	CHECK(!has(all_notes(s), "WebRTC and SRT"));
 
 	// an unknown frame rate is assumed and said; 60 frames per second gets advice
@@ -1144,6 +1224,8 @@ static void test_doctor_section()
 	s = build_doctor_section({a, a}, "0.1.0");
 	for (const auto &n : s.notes)
 		CHECK(n.level != ntj::doctor::Level::Warning);
+
+	test_doctor_full_ndi();
 
 	// NDI: nothing is said while nobody uses it, even when the runtime is missing
 	DoctorNdi none;
