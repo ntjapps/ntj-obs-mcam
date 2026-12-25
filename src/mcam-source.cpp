@@ -874,6 +874,7 @@ std::vector<DoctorPhone> doctor_phones()
 		p.height = s->doctor_status.height;
 		p.fps = s->doctor_status.fps;
 		p.codec = s->doctor_status.codec;
+		p.shown_codec = s->codec;
 		out.push_back(std::move(p));
 	}
 	return out;

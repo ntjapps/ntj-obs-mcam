@@ -1374,7 +1374,7 @@ static void test_doctor_full_ndi()
 
 	// a phone that names a codec with NDI sends compressed NDI
 	DoctorPhone hx = ndi;
-	hx.codec = Codec::H265;
+	hx.codec = hx.shown_codec = Codec::H265;
 	s = build_doctor_section({hx}, "0.1.2");
 	CHECK_STR(s.workloads[0].label, "Cam 1 (NDI, H.265)");
 	CHECK(s.network_down_kbps == 10000);
@@ -1383,6 +1383,20 @@ static void test_doctor_full_ndi()
 	DoctorNdi no_runtime;
 	no_runtime.runtime = NdiRuntime::Missing;
 	CHECK(has(all_notes(build_doctor_section({hx}, "0.1.2", no_runtime)), "the free NDI 6 Runtime is not installed"));
+
+	// when its picture does not come, no codec is named, but it still counts as compressed NDI
+	hx.shown_codec = Codec::None;
+	s = build_doctor_section({hx}, "0.1.2", no_runtime);
+	CHECK_STR(s.workloads[0].label, "Cam 1 (NDI)");
+	CHECK(s.network_down_kbps == 10000);
+
+	// the same for SRT that goes to another PC
+	DoctorPhone elsewhere = srt;
+	elsewhere.codec = Codec::H265;
+	s = build_doctor_section({elsewhere}, "0.1.2");
+	CHECK_STR(s.workloads[0].label, "Cam 1 (SRT)");
+	elsewhere.shown_codec = Codec::H265;
+	CHECK_STR(build_doctor_section({elsewhere}, "0.1.2").workloads[0].label, "Cam 1 (SRT, H.265)");
 }
 
 static void test_doctor_section()

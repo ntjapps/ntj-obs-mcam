@@ -113,7 +113,7 @@ The plugin also takes the library from the folder in the environment variable `N
 **Ubuntu**
 
 1. Close OBS.
-2. Open a terminal in the folder of the download and run `sudo apt install ./ntj-obs-mcam-<version>-linux-x86_64.deb`.
+2. Open a terminal in the folder of the download and run `sudo apt install ./ntj-obs-mcam-<version>-linux-x86_64.deb`. Over an earlier build, add `--reinstall` ([Update](#update)).
 3. Start OBS.
 
 Without `sudo`, for your user only: unpack the `.tar.gz` into OBS's own folder for plugins instead.
@@ -158,7 +158,7 @@ A "no" in the second line means that this OBS cannot show a phone that sends tha
 
 ### Update
 
-Close OBS and install the newer file in the same way over the old one. With the `.tar.gz`, delete the old folder first. Your scenes and settings stay.
+Close OBS and install the newer file in the same way over the old one. On Ubuntu, use `sudo apt install --reinstall ./ntj-obs-mcam-<version>-linux-x86_64.deb`: without `--reinstall`, apt can keep the old files without an error when both have the same version number, such as a test build and the release. With the `.tar.gz`, delete the old folder first. Your scenes and settings stay.
 
 ### Uninstall
 
@@ -410,7 +410,7 @@ Below that it shows:
 - **What is available**: the encoders (Quick Sync, NVENC, AMF, x264), NDI, SRT and the Browser Source.
 - **For each NTJ plugin**: share of the processor, upload, download, disk use per hour and how long the free space lasts, with cheaper choices and what they save.
 
-For this plugin it shows each phone, the connected NDI cameras and the NDI output with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. A phone on NDI is counted as full NDI, because that is what the app sends unless you turn "Full NDI" off in it, and OBS cannot tell which one arrives. With "Full NDI" off, the phone needs about a tenth of the network that the doctor shows. The doctor notes that full NDI needs a gigabit cable and is too much for most Wi-Fi. It warns when all phones together send more than about 700 Mbps, the most to plan with on a gigabit port.
+For this plugin it shows each phone, the connected NDI cameras and the NDI output with their share of the processor, and the download of all phones together. A phone that is off now is counted with its last known picture, or with 1280x720 at 30 when nothing is known. After you type another address, the figures of the old phone are not used any more: until the new phone answers, it counts as 1280x720 at 30. The doctor also warns when NDI is used and the NDI 6 Runtime is missing, too old or does not run. A phone on NDI that names its [codec](#the-codec-h265-or-h264) is counted as compressed NDI, about 10 Mbps for 1080p at 30 pictures per second. A phone on NDI that names none is counted as full NDI, because that is what the app sends unless you turn "Full NDI" off in it. Only an older version of the app names no codec with "Full NDI" off: that phone needs about a tenth of the network that the doctor shows. The doctor notes that full NDI needs a gigabit cable and is too much for most Wi-Fi. It warns when all phones together send more than about 700 Mbps, the most to plan with on a gigabit port.
 
 The buttons:
 
@@ -448,7 +448,7 @@ Sending full NDI, for **each** receiver (measured with one receiver; other sizes
 
 This stays in your local network and does not use your internet upload.
 
-Receiving a phone over NDI: the app sends full NDI unless you turn "Full NDI" off in it. The doctor counts each NDI phone with the figures of the table above (measured when sending from OBS, not with a phone), for example 113 Mbps at 1080p and 30 pictures per second. With "Full NDI" off it is about a tenth of that. Full NDI needs a gigabit cable and is too much for most Wi-Fi. Plan with at most about 700 Mbps on a gigabit port for all phones together.
+Receiving a phone over NDI: the app sends full NDI unless you turn "Full NDI" off in it. The doctor counts an NDI phone that names no codec with the figures of the table above (measured when sending from OBS, not with a phone), for example 113 Mbps at 1080p and 30 pictures per second. A phone that names its codec sends compressed NDI ("Full NDI" off) and is counted like WebRTC and SRT below: about 10 Mbps at 1080p and 30 pictures per second. An older version of the app does not name its codec, so with "Full NDI" off it needs only about a tenth of what the doctor shows. Full NDI needs a gigabit cable and is too much for most Wi-Fi. Plan with at most about 700 Mbps on a gigabit port for all phones together.
 
 Receiving a phone over WebRTC or SRT, as rough figures that the doctor uses (not measured): about 3 Mbps below 720p, 6 Mbps at 720p and 10 Mbps at 1080p, 1.5 times that above 35 pictures per second, and at most 20 Mbps.
 

@@ -184,7 +184,8 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 
 		Workload w;
 		w.kind = Kind::Receive;
-		w.label = who + " (" + protocol_name(p.protocol) + (p.codec == Codec::None ? "" : ", ") + codec_name(p.codec) + ")";
+		w.label = who + " (" + protocol_name(p.protocol) + (p.shown_codec == Codec::None ? "" : ", ") +
+			  codec_name(p.shown_codec) + ")";
 		w.count = 1;
 		w.width = p.width;
 		w.height = p.height;

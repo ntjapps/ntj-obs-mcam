@@ -20,7 +20,8 @@ struct DoctorPhone {
 	int width = 0;
 	int height = 0;
 	int fps = 0; // 0: the phone did not say
-	Codec codec = Codec::None; // with NDI: compressed NDI. None can also mean that the phone is too old to say it
+	Codec codec = Codec::None; // what the phone says. With NDI: compressed NDI. None can also mean that the phone is too old to say it
+	Codec shown_codec = Codec::None; // of the picture that comes to this PC now, as in the status line of the source
 };
 
 // What a phone's compressed video costs on the network, from the picture size and the rate: about 10 Mbps at 1080p30,
