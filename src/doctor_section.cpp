@@ -142,6 +142,10 @@ static void add_whip(ntj::doctor::Section &s, const DoctorWhip &whip)
 		w.no_fallback = true; // it never goes over to x264 by itself
 		w.active = whip.sending;
 		s.workloads.push_back(w);
+	} else if (whip.sending) {
+		// The contract has no name for VideoToolbox and VAAPI, and an encoder without a name counts as x264.
+		s.notes.push_back({Level::Advice, "Send program by WHIP is sending, with an encoder that the doctor does not know. Its share is "
+						  "not in the figures. Turn it off before you measure this PC."});
 	}
 	s.notes.push_back({Level::Advice, "Send program by WHIP needs an encoder of its own and about " + std::to_string(whip.mbps) +
 						  " Mbps in your local network, so use a network cable. It does not use the internet "
