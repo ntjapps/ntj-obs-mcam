@@ -202,6 +202,8 @@ void set_current_thread_name(const char *name)
 			w[i] = static_cast<wchar_t>(static_cast<unsigned char>(name[i]));
 		fn(GetCurrentThread(), w);
 	}
+#elif defined(__APPLE__)
+	pthread_setname_np(name); // only a thread itself can do it
 #else
 	pthread_setname_np(pthread_self(), name);
 #endif
@@ -270,6 +272,7 @@ struct Cam {
 
 	std::atomic<bool> showing{false};
 	std::atomic<bool> active{false};
+	std::atomic<int> preview{-1}; // camera_set_preview; -1: never called
 	std::atomic<int64_t> hidden_since{0};
 	std::atomic<int64_t> props_until{0}; // a properties window was opened lately: refresh its list when cameras come
 
@@ -931,7 +934,8 @@ struct Runner {
 	{
 		NDIlib_tally_t t;
 		t.on_program = c.active;
-		t.on_preview = c.showing;
+		const int preview = c.preview;
+		t.on_preview = preview < 0 ? c.showing.load() : preview != 0;
 		if (tally_known && t.on_program == tally_set.on_program && t.on_preview == tally_set.on_preview)
 			return;
 		ndi->recv_set_tally(rx, &t);
@@ -1667,6 +1671,14 @@ bool cameras_still_running()
 	Finder &f = finder();
 	std::lock_guard<std::mutex> fl(f.mx);
 	return f.th.joinable() && !f.finished;
+}
+
+void camera_set_preview(obs_source_t *source, bool preview)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	auto it = g_cams.find(source);
+	if (it != g_cams.end())
+		it->second->preview = preview ? 1 : 0;
 }
 
 CameraStats camera_stats(obs_source_t *source)

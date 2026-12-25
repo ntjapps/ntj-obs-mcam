@@ -57,6 +57,57 @@ RawValue RawValue::null()
 	return r;
 }
 
+// --------------------------------------------------------------------- codec
+
+namespace {
+struct CodecInfo {
+	Codec codec;
+	const char *code; // as the phone sends it
+	const char *name;
+	const char *color;
+};
+// The same colours as in the side panel of the other NTJ plugins.
+constexpr const char *kGrey = "#4a5058";
+constexpr CodecInfo kCodecs[] = {
+	{Codec::H265, "h265", "H.265", "#1b6e2e"}, // green
+	{Codec::H264, "h264", "H.264", "#1a5a9e"}, // blue
+	{Codec::Vp8, "vp8", "VP8", kGrey},
+	{Codec::Vp9, "vp9", "VP9", kGrey},
+	{Codec::Av1, "av1", "AV1", kGrey},
+};
+} // namespace
+
+const char *codec_name(Codec c)
+{
+	for (const CodecInfo &i : kCodecs) {
+		if (i.codec == c)
+			return i.name;
+	}
+	return "";
+}
+
+std::string codec_label(Codec c)
+{
+	for (const CodecInfo &i : kCodecs) {
+		if (i.codec == c)
+			return std::string("<span style=\"background-color:") + i.color + ";color:#ffffff;font-weight:bold\">&nbsp;" + i.name +
+			       "&nbsp;</span>";
+	}
+	return std::string();
+}
+
+std::string status_with_codec(const std::string &status, Codec codec)
+{
+	const std::string label = codec_label(codec);
+	if (label.empty())
+		return status;
+	// The label makes the whole line rich text, so a name with a "&" must be written for that.
+	std::string line;
+	for (char c : status)
+		line += c == '&' ? std::string("&amp;") : std::string(1, c);
+	return line + "&nbsp; " + label;
+}
+
 // ---------------------------------------------------------------- validation
 
 static bool int_in_range(const RawValue &v, int64_t lo, int64_t hi, int &out)
@@ -78,6 +129,19 @@ static bool clean_text(const std::string &s, size_t max_len)
 	return true;
 }
 
+bool valid_phone_id(const std::string &id)
+{
+	return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+void expect_phone(ValidationResult &result, const std::string &id)
+{
+	if (id.empty() || result.failure != Failure::None || result.status.id == id)
+		return;
+	result.failure = Failure::OtherPhone;
+	result.status = PhoneStatus();
+}
+
 ValidationResult validate_status(const RawStatus &raw)
 {
 	ValidationResult res;
@@ -93,6 +157,9 @@ ValidationResult validate_status(const RawStatus &raw)
 		return fail(Failure::WrongApi);
 
 	PhoneStatus st;
+	// Without an id the phone can still be used by its typed address.
+	if (raw.id.type == RawValue::Type::String && valid_phone_id(raw.id.s))
+		st.id = raw.id.s;
 	// The name is for display only, so a bad one is no reason to refuse the phone.
 	if (raw.name.type == RawValue::Type::String && clean_text(raw.name.s, kMaxPhoneNameLength)) {
 		st.name = raw.name.s;
@@ -122,6 +189,14 @@ ValidationResult validate_status(const RawStatus &raw)
 	// The frame rate only feeds the doctor's figures, so a missing or odd one is no reason to refuse the phone.
 	if (!int_in_range(raw.fps, 1, kMaxFps, st.fps))
 		st.fps = 0;
+
+	// Only a label, so an unknown one is no reason to refuse the phone. A phone that sends nothing uses none.
+	if (st.live && raw.codec.type == RawValue::Type::String) {
+		for (const CodecInfo &i : kCodecs) {
+			if (raw.codec.s == i.code)
+				st.codec = i.codec;
+		}
+	}
 
 	if (st.protocol == Protocol::Srt) {
 		if (raw.srt.type != RawValue::Type::Object)
@@ -349,6 +424,24 @@ static ChildSpec webrtc_child(const PhoneAddress &addr, const PhoneStatus &st)
 	return c;
 }
 
+const char *tally_code(Tally t)
+{
+	switch (t) {
+	case Tally::Program: return "program";
+	case Tally::Preview: return "preview";
+	case Tally::Off: break;
+	}
+	return "off";
+}
+
+std::string receiver_body(const Settings &settings)
+{
+	std::string body = "{\"srtPort\":" + std::to_string(settings.srt_port) + ",\"tally\":\"" + tally_code(settings.tally) + "\"";
+	if (valid_phone_id(settings.phone_id))
+		body += ",\"phone\":\"" + settings.phone_id + "\"";
+	return body + "}";
+}
+
 static ChildSpec srt_child(int srt_port, const PhoneStatus &st)
 {
 	ChildSpec c;
@@ -395,11 +488,15 @@ static const char *failure_text(Failure f)
 	case Failure::Refused:
 		return "Phone refused the request";
 	case Failure::NotMcam:
-		return "Not an NTJ MCam phone";
+		return "Not a Bildfunk phone";
 	case Failure::WrongApi:
 		return "Phone uses another API version";
 	case Failure::Invalid:
 		return "Phone sent invalid data";
+	case Failure::OtherPhone:
+		return "Another phone has this address now";
+	case Failure::NotAllowed:
+		return "Phone not reachable (allow OBS in System Settings, Privacy & Security, Local Network)";
 	case Failure::Unreachable:
 	case Failure::None:
 	default:
@@ -407,12 +504,50 @@ static const char *failure_text(Failure f)
 	}
 }
 
+// The chosen phone is looked for by itself, so the status says that next to the reason.
+static std::string problem_text(const Settings &settings, Failure f)
+{
+	const std::string text = failure_text(f);
+	if (settings.phone_id.empty())
+		return text;
+	return text + ", looking for " + (settings.phone_name.empty() ? "the chosen phone" : settings.phone_name);
+}
+
+bool must_search(const Settings &settings, const Observation &obs, int64_t now)
+{
+	if (settings.phone_id.empty())
+		return false;
+	if (settings.address.empty() || obs.last_failure == Failure::OtherPhone)
+		return true;
+	return obs.last_failure != Failure::None && (!obs.last_ok || now - obs.last_ok_ms > kSearchAfterMs);
+}
+
+std::string AddressTurn::next(const std::vector<std::string> &heard, const std::string &last_good, const std::string &current)
+{
+	std::vector<std::string> all = heard;
+	if (!last_good.empty())
+		all.push_back(last_good);
+	auto in = [](const std::vector<std::string> &list, const std::string &a) { return std::find(list.begin(), list.end(), a) != list.end(); };
+	tried_.erase(std::remove_if(tried_.begin(), tried_.end(), [&](const std::string &a) { return a == current || !in(all, a); }),
+		     tried_.end());
+	const std::string longest_ago = tried_.empty() ? std::string() : tried_.front();
+	tried_.push_back(current);
+	for (const std::string &a : all) {
+		if (!in(tried_, a))
+			return a;
+	}
+	return longest_ago;
+}
+
 Decision decide(const Settings &settings, const Observation &obs, int64_t now, const Availability &avail)
 {
 	Decision d;
 
 	if (settings.address.find_first_not_of(" \t") == std::string::npos) {
-		d.status = "Enter the phone address (the app shows it at the top left)";
+		if (settings.phone_id.empty())
+			d.status = "Choose the phone in the list, or type its address (the Bildfunk app shows it at the top left)";
+		else
+			d.status = "Looking for " + (settings.phone_name.empty() ? std::string("the chosen phone") : settings.phone_name);
 		return d;
 	}
 	auto addr = parse_address(settings.address);
@@ -426,7 +561,12 @@ Decision decide(const Settings &settings, const Observation &obs, int64_t now, c
 	}
 
 	if (!obs.last_ok || now - obs.last_ok_ms > kGoneAfterMs) {
-		d.status = failure_text(obs.last_failure);
+		d.status = problem_text(settings, obs.last_failure);
+		return d;
+	}
+	// The poller has refused it already. The picture of another phone must not get through, so it is checked here too.
+	if (!settings.phone_id.empty() && obs.last_ok->id != settings.phone_id) {
+		d.status = problem_text(settings, Failure::OtherPhone);
 		return d;
 	}
 
@@ -480,6 +620,7 @@ Decision decide(const Settings &settings, const Observation &obs, int64_t now, c
 		d.child = ndi_child(st);
 		break;
 	}
+	d.codec = st.codec;
 	return d;
 }
 

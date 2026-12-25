@@ -364,8 +364,19 @@ static int change_video(uint32_t w, uint32_t h, uint32_t fps, video_format fmt, 
 {
 	if (tell)
 		fire(OBS_FRONTEND_EVENT_PROFILE_CHANGING);
+	obs_video_info before = {};
+	const bool had = obs_get_video_info(&before);
 	obs_video_info ovi = make_ovi(w, h, fps, fmt);
+	// Large enough for both sizes until OBS has changed, or the first frames of a larger canvas are partly empty.
+	if (had) {
+		const uint32_t bw = std::max(before.base_width, w), bh = std::max(before.base_height, h);
+		set_picture_size((int)bw, (int)bh);
+		for (int i = 0; i < 400 && (obs_source_get_width(g_feeder->src) != bw || obs_source_get_height(g_feeder->src) != bh); i++)
+			os_sleep_ms(5); // until OBS draws it
+	}
 	int r = obs_reset_video(&ovi);
+	if (r != OBS_VIDEO_SUCCESS && had)
+		set_picture_size((int)before.base_width, (int)before.base_height);
 	if (r == OBS_VIDEO_SUCCESS)
 		set_picture_size((int)w, (int)h);
 	if (tell)

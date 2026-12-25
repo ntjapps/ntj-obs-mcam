@@ -3,20 +3,7 @@
 #include <chrono>
 #include <cstring>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <cerrno>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
+#include "net.hpp"
 
 namespace mcam {
 
@@ -111,28 +98,6 @@ HeadParse parse_response_head(const std::string &buf, ResponseHead &out)
 // ------------------------------------------------------------------- sockets
 
 #ifdef _WIN32
-using sock_t = SOCKET;
-static const sock_t kBadSock = INVALID_SOCKET;
-
-static void ensure_net()
-{
-	static const bool once = [] {
-		WSADATA d;
-		return WSAStartup(MAKEWORD(2, 2), &d) == 0;
-	}();
-	(void)once;
-}
-static void close_sock(sock_t s) { closesocket(s); }
-static bool set_nonblocking(sock_t s)
-{
-	u_long mode = 1;
-	return ioctlsocket(s, FIONBIO, &mode) == 0;
-}
-static bool would_block()
-{
-	int e = WSAGetLastError();
-	return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS || e == WSAEINTR;
-}
 // select() because WSAPoll reports a refused connect late on older Windows.
 static bool wait_slice(sock_t s, bool write, int ms)
 {
@@ -147,22 +112,7 @@ static bool wait_slice(sock_t s, bool write, int ms)
 	int r = write ? select(0, nullptr, &set, &err, &tv) : select(0, &set, nullptr, &err, &tv);
 	return r > 0;
 }
-static int send_flags() { return 0; }
 #else
-using sock_t = int;
-static const sock_t kBadSock = -1;
-
-static void ensure_net() {}
-static void close_sock(sock_t s) { close(s); }
-static bool set_nonblocking(sock_t s)
-{
-	int fl = fcntl(s, F_GETFL, 0);
-	return fl >= 0 && fcntl(s, F_SETFL, fl | O_NONBLOCK) == 0;
-}
-static bool would_block()
-{
-	return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINPROGRESS || errno == EINTR;
-}
 static bool wait_slice(sock_t s, bool write, int ms)
 {
 	pollfd p;
@@ -170,14 +120,6 @@ static bool wait_slice(sock_t s, bool write, int ms)
 	p.events = write ? POLLOUT : POLLIN;
 	p.revents = 0;
 	return poll(&p, 1, ms) > 0;
-}
-static int send_flags()
-{
-#ifdef MSG_NOSIGNAL
-	return MSG_NOSIGNAL;
-#else
-	return 0;
-#endif
 }
 #endif
 
@@ -233,7 +175,7 @@ std::optional<std::string> resolve_ipv4(const std::string &host)
 }
 
 static sock_t connect_to(const std::string &host, int port, const HttpLimits &lim, Clock::time_point deadline,
-			 const std::atomic<bool> &stop, std::string &error)
+			 const std::atomic<bool> &stop, std::string &error, bool &no_route)
 {
 	addrinfo hints;
 	std::memset(&hints, 0, sizeof(hints));
@@ -264,9 +206,12 @@ static sock_t connect_to(const std::string &host, int port, const HttpLimits &li
 			close_sock(s);
 			continue;
 		}
+		no_sigpipe(s);
 		int rc = connect(s, ai->ai_addr, static_cast<int>(ai->ai_addrlen));
 		bool connected = rc == 0;
+		int reason = rc == 0 ? 0 : last_net_error();
 		if (rc != 0 && would_block()) {
+			reason = 0;
 			int w = wait_ready(s, true, lim.connect_timeout_ms, connect_deadline, stop);
 			if (w == 1) {
 				int err = 0;
@@ -278,16 +223,22 @@ static sock_t connect_to(const std::string &host, int port, const HttpLimits &li
 				getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len);
 #endif
 				connected = err == 0;
+				reason = err;
 			} else if (w < 0) {
 				error = "stopped";
 			} else {
 				error = "connect timed out";
 			}
 		}
-		if (connected)
+		if (connected) {
 			result = s;
-		else
+		} else {
 			close_sock(s);
+			if (is_no_route(reason)) {
+				no_route = true;
+				error = "no route to the address";
+			}
+		}
 	}
 	freeaddrinfo(list);
 	return result;
@@ -301,7 +252,7 @@ HttpResult http_post(const std::string &connect_host, int port, const std::strin
 	ensure_net();
 	auto deadline = Clock::now() + std::chrono::milliseconds(lim.total_timeout_ms);
 
-	sock_t s = connect_to(connect_host, port, lim, deadline, stop, res.error);
+	sock_t s = connect_to(connect_host, port, lim, deadline, stop, res.error, res.no_route);
 	if (s == kBadSock)
 		return res;
 

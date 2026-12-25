@@ -39,6 +39,7 @@ using mcam::now_ms;
 
 extern "C" {
 void fake_fire_event(int event); // tests/fake_frontend.cpp
+void fake_set_preview(obs_source_t *scene);
 size_t fake_event_callbacks(void);
 }
 
@@ -265,25 +266,26 @@ static void raw_audio(void *, size_t, struct audio_data *d)
 
 static int g_phone_port = 0;
 
-static std::string phone_post(const char *path, const std::string &body)
+// The fake phone plays several; `number` counts from 0, and each has the next port.
+static std::string phone_post(const char *path, const std::string &body, int number = 0)
 {
 	static std::atomic<bool> never{false};
-	mcam::HttpResult r = mcam::http_post("127.0.0.1", g_phone_port, "127.0.0.1", path, "application/json", body,
+	mcam::HttpResult r = mcam::http_post("127.0.0.1", g_phone_port + number, "127.0.0.1", path, "application/json", body,
 					     mcam::HttpLimits(), never);
 	return r.ok ? r.body : std::string();
 }
-static void phone(const std::string &json)
+static void phone(const std::string &json, int number = 0)
 {
 	// The fake phone is a process of its own: right after its start, or on a busy machine, it may not answer in time.
 	// A setting that got lost would make later checks fail for no reason. Setting the same thing twice is harmless.
-	bool answered = wait_until([&] { return !phone_post("/__set", json).empty(); }, 15000);
+	bool answered = wait_until([&] { return !phone_post("/__set", json, number).empty(); }, 15000);
 	CHECK(answered, "the fake phone does not answer");
 }
 
-static obs_data_t *phone_log()
+static obs_data_t *phone_log(int number = 0)
 {
 	// http_post only posts, so the fake phone serves its log on POST too
-	std::string body = phone_post("/__log", "{}");
+	std::string body = phone_post("/__log", "{}", number);
 	return obs_data_create_from_json(body.c_str());
 }
 
@@ -338,6 +340,360 @@ static bool setting_bool(const std::string &json, const char *key)
 	return v;
 }
 
+// ------------------------------------------------------------- the list of phones
+
+static size_t logged(const char *what, int number = 0)
+{
+	obs_data_t *log = phone_log(number);
+	obs_data_array_t *arr = obs_data_get_array(log, what);
+	const size_t n = obs_data_array_count(arr);
+	obs_data_array_release(arr);
+	obs_data_release(log);
+	return n;
+}
+
+// The entries of the list "Phone": value and label.
+static std::vector<std::pair<std::string, std::string>> phone_list(obs_source_t *s, bool *address_visible = nullptr)
+{
+	obs_properties_t *p = obs_source_properties(s);
+	obs_property_t *list = obs_properties_get(p, "phone_id");
+	std::vector<std::pair<std::string, std::string>> out;
+	for (size_t i = 0; i < obs_property_list_item_count(list); i++)
+		out.emplace_back(obs_property_list_item_string(list, i), obs_property_list_item_name(list, i));
+	if (address_visible)
+		*address_visible = obs_property_visible(obs_properties_get(p, "host"));
+	obs_properties_destroy(p);
+	return out;
+}
+static std::string label_of(obs_source_t *s, const std::string &id)
+{
+	for (auto &e : phone_list(s)) {
+		if (e.first == id)
+			return e.second;
+	}
+	return "";
+}
+
+static void choose(obs_source_t *s, const std::string &id)
+{
+	obs_data_t *settings = obs_data_create();
+	obs_data_set_string(settings, "phone_id", id.c_str());
+	obs_source_update(s, settings);
+	obs_data_release(settings);
+}
+
+static std::string saved(obs_source_t *s)
+{
+	obs_source_save(s);
+	obs_data_t *settings = obs_source_get_settings(s);
+	std::string json = obs_data_get_json(settings);
+	obs_data_release(settings);
+	return json;
+}
+
+static obs_source_t *source_from(const std::string &json, const char *name)
+{
+	obs_data_t *settings = obs_data_create_from_json(json.c_str());
+	obs_source_t *s = obs_source_create("ntj_mcam_source", name, settings, nullptr);
+	obs_data_release(settings);
+	return s;
+}
+
+static std::string last_url(size_t from)
+{
+	std::string url;
+	std::lock_guard<std::mutex> lk(g_mx);
+	for (size_t i = from; i < g_events.size(); i++) {
+		if (g_events[i].created && g_events[i].id == "browser_source")
+			url = setting(g_events[i].json, "url");
+	}
+	return url;
+}
+
+// A browser source that was made for this fake phone after `from`.
+static bool shown_since(size_t from, int number)
+{
+	const std::string url = "http://127.0.0.1:" + std::to_string(g_phone_port + number) + "/";
+	std::lock_guard<std::mutex> lk(g_mx);
+	return std::any_of(g_events.begin() + (long)from, g_events.end(), [&](const Event &e) { return e.created && setting(e.json, "url") == url; });
+}
+
+static const char *kId0 = "000000000000000000000000fa4e0000";
+static const char *kId1 = "000000000000000000000000fa4e0001";
+static const char *kId2 = "000000000000000000000000fa4e0002";
+
+static std::string address(int number)
+{
+	return "127.0.0.1:" + std::to_string(g_phone_port + number);
+}
+static std::string known(const char *id, const std::string &at, const char *name)
+{
+	return std::string("{\"phone_id\":\"") + id + "\",\"phone_known_id\":\"" + id + "\",\"phone_known_address\":\"" + at +
+	       "\",\"phone_known_name\":\"" + name + "\"}";
+}
+
+// Before anything has opened a settings window or lost a phone.
+static void test_no_search_without_need()
+{
+	step("a scene with a typed address, and one with a chosen phone that is where it was: no search");
+	const size_t m = mark();
+	obs_source_t *typed = source_from("{\"host\":\"" + address(1) + "\",\"srt_port\":9999}", "Typed");
+	obs_source_t *chosen = source_from(known(kId2, address(2), "Old name"), "Chosen");
+	CHECK(wait_until([] { return alive("browser_source") == 2; }, 4000));
+	CHECK(shown_since(m, 1) && shown_since(m, 2));
+	const std::string json = saved(typed);
+	CHECK(json == "{\"host\":\"" + address(1) + "\",\"srt_port\":9999}", "an old scene was changed: %s", json.c_str());
+	CHECK(wait_until([&] { return setting(saved(chosen), "phone_known_name") == "Fake Phone 3"; }, 2000));
+	CHECK(setting(saved(chosen), "phone_known_address") == address(2) && setting(saved(chosen), "phone_id") == kId2);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	phone("{\"mode\":\"close\"}", 1); // a typed phone that is gone is not looked for either
+	std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+	CHECK(logged("mdns") == 0, "%zu questions were sent", logged("mdns"));
+	phone("{\"mode\":\"normal\"}", 1);
+	{
+		obs_data_t *log = phone_log(2);
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		obs_data_t *item = obs_data_array_item(arr, 0);
+		CHECK(std::string(obs_data_get_string(item, "phone")) == kId2);
+		obs_data_release(item);
+		obs_data_array_release(arr);
+		obs_data_release(log);
+	}
+	CHECK(logged("other", 1) == 0 && logged("other", 2) == 0);
+	obs_source_release(typed);
+	obs_source_release(chosen);
+	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
+}
+
+static std::atomic<int> g_redraws{0};
+
+static void test_phone_list()
+{
+	for (int i = 0; i < 3; i++)
+		phone("{\"mode\":\"normal\",\"live\":true,\"protocol\":\"webrtc\"}", i);
+
+	step("no mDNS at all: the list has only the entry for a typed address, and that works");
+	obs_source_t *s = source_from("{\"srt_port\":9999}", "List");
+	bool visible = false;
+	auto list = phone_list(s, &visible);
+	CHECK(list.size() == 1 && list[0].first.empty() && list[0].second == "Type the address by hand");
+	CHECK(visible, "the address cannot be typed");
+	CHECK(wait_until([&] { return status_of(s) == "Choose the phone in the list, or type its address (the Bildfunk app shows it at the top left)"; }, 2000),
+	      "status '%s'", status_of(s).c_str());
+	CHECK(wait_until([] { return logged("mdns") >= 2; }, 5000), "nobody asked for phones");
+	CHECK(phone_list(s).size() == 1);
+	size_t m = mark();
+	obs_data_t *settings = obs_data_create();
+	obs_data_set_string(settings, "host", address(0).c_str());
+	obs_source_update(s, settings);
+	obs_data_release(settings);
+	CHECK(wait_until([&] { return shown_since(m, 0); }, 4000));
+
+	step("phones come: the open window is told, and two with one name differ by their address");
+	signal_handler_connect(obs_source_get_signal_handler(s), "update_properties", [](void *, calldata_t *) { g_redraws++; }, nullptr);
+	phone("{\"mdns\":true,\"name\":\"Cam\"}", 1);
+	phone("{\"mdns\":true,\"name\":\"Cam\"}", 2);
+	{
+		obs_properties_t *p = obs_source_properties(s);
+		obs_property_button_clicked(obs_properties_get(p, "search"), s);
+		obs_properties_destroy(p);
+	}
+	CHECK(wait_until([] { return g_redraws >= 1; }, 3000), "the window was not told");
+	list = phone_list(s);
+	CHECK(list.size() == 3 && list[1].first == kId1 && list[1].second == "Cam (" + address(1) + ")" && list[2].first == kId2 &&
+	      list[2].second == "Cam (" + address(2) + ")", "%zu entries", list.size());
+
+	step("choose a found phone");
+	m = mark();
+	choose(s, kId2);
+	CHECK(wait_until([&] { return last_url(m) == "http://" + address(2) + "/"; }, 4000), "url %s", last_url(m).c_str());
+	CHECK(wait_until([&] { return status_of(s) == "Cam: WebRTC, 1280 x 720"; }, 3000), "status '%s'", status_of(s).c_str());
+	phone_list(s, &visible);
+	CHECK(!visible, "the address is still asked for");
+	CHECK(setting(saved(s), "phone_known_address") == address(2) && setting(saved(s), "host") == address(0));
+	{ // the window follows the choice before OBS has applied it
+		obs_properties_t *p = obs_source_properties(s);
+		obs_data_t *typed = obs_data_create();
+		obs_data_set_string(typed, "phone_id", "");
+		CHECK(obs_property_modified(obs_properties_get(p, "phone_id"), typed));
+		CHECK(obs_property_visible(obs_properties_get(p, "host")));
+		CHECK(!obs_property_modified(obs_properties_get(p, "phone_id"), typed));
+		obs_data_release(typed);
+		obs_properties_destroy(p);
+	}
+
+	step("the phone moves to another port, and another phone gets its old address: never shown, and not on air");
+	obs_set_output_source(0, s);
+	CHECK(wait_until([&] {
+		obs_data_t *log = phone_log(2);
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		obs_data_t *item = obs_data_array_item(arr, obs_data_array_count(arr) - 1);
+		const bool on_air = std::string(obs_data_get_string(item, "tally")) == "program";
+		obs_data_release(item);
+		obs_data_array_release(arr);
+		obs_data_release(log);
+		return on_air;
+	}, 3000));
+	phone("{\"mdns\":\"goodbye\",\"mode\":\"close\"}", 1);
+	// A second source means the phone that comes to the old address. It is not on air, and must not be told so.
+	obs_source_t *other = source_from("{\"host\":\"" + address(2) + "\",\"srt_port\":9999}", "Other");
+	CHECK(wait_until([] { return alive("browser_source") == 2; }, 4000));
+	m = mark();
+	const size_t receivers = logged("receiver", 2);
+	phone(std::string("{\"mdns\":false,\"name\":\"Stranger\",\"id\":\"") + kId1 + "\"}", 2);
+	CHECK(wait_until([&] { return status_of(s) == "Another phone has this address now, looking for Cam"; }, 3000), "status '%s'", status_of(s).c_str());
+	CHECK(wait_until([] { return alive("browser_source") == 1; }, 2000), "the picture of the other phone is still there");
+	std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+	CHECK(!shown_since(m, 2), "the other phone was shown");
+	CHECK(logged("other", 2) >= 2, "it was not told which phone is meant");
+	{
+		obs_data_t *log = phone_log(2);
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		const size_t n = obs_data_array_count(arr);
+		bool off = n > receivers + 2;
+		for (size_t i = receivers + 2; i < n; i++) {
+			obs_data_t *item = obs_data_array_item(arr, i);
+			off = off && std::string(obs_data_get_string(item, "tally")) == "off";
+			obs_data_release(item);
+		}
+		CHECK(off, "the other phone was told that it is on air");
+		obs_data_array_release(arr);
+		obs_data_release(log);
+	}
+	phone(std::string("{\"mode\":\"normal\",\"mdns\":true,\"name\":\"Cam\",\"id\":\"") + kId2 + "\"}", 1); // here it is again
+	CHECK(wait_until([&] { return shown_since(m, 1); }, 14000), "not found at its new address");
+	CHECK(wait_until([&] { return status_of(s) == "Cam: WebRTC, 1280 x 720"; }, 3000), "status '%s'", status_of(s).c_str());
+	CHECK(setting(saved(s), "phone_known_address") == address(1), "%s", saved(s).c_str());
+	CHECK(!shown_since(m, 2));
+	obs_source_release(other);
+
+	step("the tally of two sources that mean one phone, one chosen and one typed, is still one");
+	{
+		obs_source_t *twin = source_from("{\"host\":\"" + address(1) + "\",\"srt_port\":9999}", "Twin");
+		CHECK(wait_until([] { return alive("browser_source") == 2; }, 4000));
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		const size_t before = logged("receiver", 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+		obs_data_t *log = phone_log(1);
+		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+		bool program = obs_data_array_count(arr) >= before + 4;
+		for (size_t i = before; i < obs_data_array_count(arr); i++) {
+			obs_data_t *item = obs_data_array_item(arr, i);
+			program = program && std::string(obs_data_get_string(item, "tally")) == "program";
+			obs_data_release(item);
+		}
+		CHECK(program, "the two sources contradict each other");
+		obs_data_array_release(arr);
+		obs_data_release(log);
+		obs_source_release(twin);
+	}
+
+	step("the list names the codec of a phone whose picture comes");
+	CHECK(label_of(s, kId2) == "Cam (" + address(1) + ")", "'%s'", label_of(s, kId2).c_str());
+	phone("{\"codec\":\"h265\"}", 1);
+	CHECK(wait_until([&] { return label_of(s, kId2) == "Cam (" + address(1) + "), H.265"; }, 3000), "'%s'", label_of(s, kId2).c_str());
+	phone("{\"codec\":null}", 1);
+	CHECK(wait_until([&] { return label_of(s, kId2) == "Cam (" + address(1) + ")"; }, 3000), "'%s'", label_of(s, kId2).c_str());
+
+	step("a phone that says goodbye and vanishes stays in the list, marked");
+	const int redraws = g_redraws;
+	phone("{\"mdns\":\"goodbye\",\"mode\":\"close\"}", 1);
+	CHECK(wait_until([&] { return g_redraws > redraws; }, 5000), "the window was not told");
+	CHECK(wait_until([&] { return label_of(s, kId2) == "Cam (" + address(1) + ") (not found now)"; }, 8000), "'%s'", label_of(s, kId2).c_str());
+	CHECK(wait_until([&] { return status_of(s) == "Phone not reachable, looking for Cam"; }, 3000), "status '%s'", status_of(s).c_str());
+	CHECK(wait_until([] { return alive("browser_source") == 0; }, 3000));
+
+	step("a start with that phone at an address that it no longer has");
+	const std::string scene = saved(s);
+	obs_set_output_source(0, nullptr);
+	obs_source_release(s);
+	m = mark();
+	phone(std::string("{\"mdns\":true,\"name\":\"Cam\",\"id\":\"") + kId2 + "\"}", 2);
+	s = source_from(scene, "List");
+	CHECK(wait_until([&] { return shown_since(m, 2); }, 14000), "not found after a start");
+	CHECK(setting(saved(s), "phone_known_address") == address(2));
+
+	step("two wrong addresses are announced for the phone, always later than the right one");
+	phone("{\"decoys\":[\"127.0.0.2\",\"127.0.0.3\"]}", 2);
+	{
+		const size_t asked = logged("mdns");
+		obs_properties_t *p = obs_source_properties(s);
+		obs_property_button_clicked(obs_properties_get(p, "search"), s);
+		obs_properties_destroy(p);
+		CHECK(wait_until([&] { return logged("mdns") > asked; }, 3000));
+		std::this_thread::sleep_for(std::chrono::milliseconds(800)); // they are heard before the source looks for the phone
+	}
+	obs_source_release(s);
+	m = mark();
+	s = source_from(known(kId2, address(1), "Cam"), "List"); // nothing answers at its last address
+	CHECK(wait_until([&] { return status_of(s) == "Phone not reachable, looking for Cam"; }, 4000), "status '%s'", status_of(s).c_str());
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // at a wrong address now
+	CHECK(setting(saved(s), "phone_known_address") == address(1), "an address was saved where nobody has answered: %s", saved(s).c_str());
+	CHECK(wait_until([&] { return shown_since(m, 2); }, 20000), "the right address was not tried");
+	CHECK(setting(saved(s), "phone_known_address") == address(2));
+
+	step("the phone goes and comes back where it was, and only the wrong addresses are announced");
+	phone("{\"mdns\":\"goodbye\",\"mode\":\"close\"}", 2);
+	CHECK(wait_until([] { return alive("browser_source") == 0; }, 8000));
+	std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+	m = mark();
+	phone("{\"mode\":\"normal\"}", 2);
+	CHECK(wait_until([&] { return shown_since(m, 2); }, 20000), "its last address was not tried again");
+	phone("{\"decoys\":[],\"mdns\":true}", 2);
+
+	step("back to a typed address, which was kept");
+	{
+		obs_data_t *typed = obs_data_create();
+		obs_data_set_string(typed, "host", address(0).c_str());
+		obs_source_update(s, typed);
+		obs_data_release(typed);
+	}
+	m = mark();
+	choose(s, "");
+	CHECK(wait_until([&] { return shown_since(m, 0); }, 4000));
+	phone_list(s, &visible);
+	CHECK(visible);
+
+	step("the window is left alone while an address is typed; \"Search again\" shows what came meanwhile");
+	{
+		signal_handler_connect(obs_source_get_signal_handler(s), "update_properties", [](void *, calldata_t *) { g_redraws++; }, nullptr);
+		obs_properties_t *p = obs_source_properties(s);
+		obs_property_t *list = obs_properties_get(p, "phone_id");
+		CHECK(wait_until([&] { return label_of(s, kId2) == "Cam (" + address(2) + ")"; }, 14000));
+		std::this_thread::sleep_for(std::chrono::milliseconds(3500)); // the last redraw for that is over
+		obs_data_t *typed = obs_data_create();
+		obs_data_set_string(typed, "host", "127.0.");
+		obs_source_update(s, typed);
+		obs_data_release(typed);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300)); // not status_of(): that opens a new window
+		const int before = g_redraws;
+		phone("{\"mdns\":true,\"name\":\"Late\"}");
+		const size_t asked = logged("mdns");
+		CHECK(wait_until([&] { return logged("mdns") > asked; }, 14000));
+		std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+		CHECK(g_redraws == before, "drawn anew while an address was typed");
+		CHECK(obs_property_button_clicked(obs_properties_get(p, "search"), s));
+		bool late = false;
+		for (size_t i = 0; i < obs_property_list_item_count(list); i++)
+			late = late || std::string(obs_property_list_item_string(list, i)) == kId0;
+		CHECK(late, "what came meanwhile is not shown");
+		phone("{\"name\":\"Later\"}");
+		CHECK(wait_until([&] { return g_redraws > before; }, 14000), "the window was not told");
+		obs_properties_destroy(p);
+		phone("{\"mdns\":\"goodbye\"}");
+	}
+	obs_source_release(s);
+
+	step("an answer without an id is not the chosen phone");
+	m = mark();
+	phone("{\"id\":null}");
+	s = source_from(known(kId0, address(0), "Cam <0>"), "List");
+	CHECK(wait_until([&] { return status_of(s) == "Another phone has this address now, looking for Cam (0)"; }, 3000), "status '%s'", status_of(s).c_str());
+	CHECK(!shown_since(m, 0));
+	obs_source_release(s);
+	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 5) {
@@ -350,6 +706,7 @@ int main(int argc, char **argv)
 	const std::string phone_addr = "127.0.0.1:" + std::to_string(g_phone_port);
 
 	setenv("NDI_RUNTIME_DIR_V6", "/nonexistent", 1); // NDI is not installed at first
+	setenv("NTJ_MCAM_DISCOVERY", phone_addr.c_str(), 1); // ask the fake phone, not the network
 	base_set_log_handler(log_handler, nullptr);
 	step("start libobs with video and audio");
 	CHECK(obs_startup("en-US", nullptr, nullptr));
@@ -396,8 +753,10 @@ int main(int argc, char **argv)
 	obs_post_load_modules();
 	CHECK(obs_get_source_output_flags("ndi_source") != 0, "scenes made with DistroAV are not taken over");
 	CHECK(std::string(obs_source_get_display_name("ntj_mcam_source") ? obs_source_get_display_name("ntj_mcam_source") : "") ==
-	      "NTJ MCam Phone");
+	      "Bildfunk Phone");
 
+	test_no_search_without_need();
+	const size_t m0 = mark();
 	phone("{\"mode\":\"normal\",\"live\":true,\"protocol\":\"webrtc\",\"width\":1280,\"height\":720}");
 
 	step("create the source");
@@ -414,7 +773,7 @@ int main(int argc, char **argv)
 	CHECK(wait_until([] { return alive("browser_source") == 1; }, 4000));
 	{
 		Event e;
-		CHECK(find_event(0, "browser_source", true, e));
+		CHECK(find_event(m0, "browser_source", true, e));
 		CHECK(setting(e.json, "url") == "http://" + phone_addr + "/", "url was %s", setting(e.json, "url").c_str());
 		CHECK(setting_int(e.json, "width") == 1280 && setting_int(e.json, "height") == 720);
 		CHECK(!setting_bool(e.json, "shutdown") && !setting_bool(e.json, "restart_when_active"));
@@ -423,6 +782,32 @@ int main(int argc, char **argv)
 	CHECK(alive("ffmpeg_source") == 0 && fake_ndi_receiver_count() == 0);
 	CHECK(fake_ndi_initialized() == 0, "the NDI library was loaded although nobody uses NDI");
 	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
+
+	step("the codec of the phone is a coloured label, and only while the phone names one that is known");
+	{
+		static std::atomic<int> redraws{0};
+		signal_handler_connect(obs_source_get_signal_handler(src), "update_properties", [](void *, calldata_t *) { redraws++; }, nullptr);
+		const std::string plain = "Fake Phone: WebRTC, 1280 x 720";
+		auto labelled = [&](const char *color, const char *name) {
+			return plain + "&nbsp; <span style=\"background-color:" + color + ";color:#ffffff;font-weight:bold\">&nbsp;" + name + "&nbsp;</span>";
+		};
+		const std::string green = labelled("#1b6e2e", "H.265"), blue = labelled("#1a5a9e", "H.264"), grey = labelled("#4a5058", "VP8");
+		const int browsers = alive("browser_source");
+		phone("{\"codec\":\"h265\"}");
+		CHECK(wait_until([&] { return status_of(src) == green; }, 3000), "status '%s'", status_of(src).c_str());
+		CHECK(redraws >= 1, "the open window was not told about the codec");
+		phone("{\"codec\":\"h264\"}");
+		CHECK(wait_until([&] { return status_of(src) == blue; }, 3000), "status '%s'", status_of(src).c_str());
+		phone("{\"codec\":\"vp8\"}");
+		CHECK(wait_until([&] { return status_of(src) == grey; }, 3000), "status '%s'", status_of(src).c_str());
+		for (const char *odd : {"\"H.265\"", "\"<b>h265</b>\"", "\"\"", "265", "true", "null", "{\"h265\":1}", "[\"h265\"]"}) {
+			phone("{\"codec\":\"h264\"}");
+			CHECK(wait_until([&] { return status_of(src) == blue; }, 3000), "status '%s'", status_of(src).c_str());
+			phone((std::string("{\"codec\":") + odd + "}").c_str());
+			CHECK(wait_until([&] { return status_of(src) == plain; }, 3000), "codec %s: status '%s'", odd, status_of(src).c_str());
+		}
+		CHECK(alive("browser_source") == browsers, "a codec must not touch the picture");
+	}
 
 	step("the source takes the name of the phone, unless OBS already has it");
 	CHECK(click(src, "use_name") == "Fake Phone: WebRTC, 1280 x 720");
@@ -446,9 +831,10 @@ int main(int argc, char **argv)
 		obs_data_t *log = phone_log();
 		obs_data_array_t *arr = obs_data_get_array(log, "receiver");
 		size_t n = obs_data_array_count(arr);
-		// Not more than one a second for as long as the source exists, however long the steps before this one took.
+		// Not more than one a second for as long as the source exists, however long the steps before this one took,
+		// and one more when the source went on air.
 		const int64_t ms = now_ms() - polling_since;
-		CHECK(n >= 4 && (int64_t)n <= ms / 1000 + 1, "%zu requests in %lld ms", n, (long long)ms);
+		CHECK(n >= 4 && (int64_t)n <= ms / 1000 + 2, "%zu requests in %lld ms", n, (long long)ms);
 		bool all_ok = n > 0;
 		std::vector<double> gaps;
 		double last = 0;
@@ -474,6 +860,82 @@ int main(int argc, char **argv)
 		CHECK(obs_data_array_count(ref) == 0, "the phone refused %zu requests", obs_data_array_count(ref));
 		obs_data_array_release(ref);
 		obs_data_release(log);
+	}
+
+	step("tally: the phone is told at once whether it is on air or in the preview");
+	{
+		auto told = [] {
+			obs_data_t *log = phone_log();
+			obs_data_array_t *arr = obs_data_get_array(log, "receiver");
+			const size_t n = obs_data_array_count(arr);
+			obs_data_t *item = n ? obs_data_array_item(arr, n - 1) : nullptr;
+			std::string v = item ? obs_data_get_string(item, "tally") : "";
+			obs_data_release(item);
+			obs_data_array_release(arr);
+			obs_data_release(log);
+			return v;
+		};
+		auto becomes = [&](const char *want) { return wait_until([&] { return told() == want; }, 3000); };
+		CHECK(becomes("program"), "told '%s'", told().c_str());
+
+		obs_scene_t *scene = obs_scene_create_private("Next");
+		obs_source_t *scene_src = obs_scene_get_source(scene);
+		obs_sceneitem_t *item = obs_scene_add(scene, src);
+		fake_set_preview(scene_src);
+		fake_fire_event(OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED);
+		obs_source_inc_showing(scene_src); // what the preview does
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK(told() == "program", "in the program and in the preview: told '%s'", told().c_str());
+		obs_set_output_source(0, nullptr);
+		CHECK(becomes("preview"), "told '%s'", told().c_str());
+
+		// A recording or the multiview also shows the source; that is not PREVIEW.
+		obs_source_inc_showing(src);
+		obs_sceneitem_set_visible(item, false);
+		CHECK(becomes("off"), "hidden in the preview: told '%s'", told().c_str());
+		obs_sceneitem_set_visible(item, true);
+		CHECK(becomes("preview"), "told '%s'", told().c_str());
+
+		// Inside another scene, which is in a group.
+		obs_scene_t *outer = obs_scene_create_private("Outer");
+		obs_sceneitem_t *nested = obs_scene_add(outer, scene_src);
+		obs_sceneitem_t *group = obs_scene_insert_group(outer, "Group", &nested, 1);
+		CHECK(group != nullptr);
+		fake_set_preview(obs_scene_get_source(outer));
+		fake_fire_event(OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED);
+		obs_sceneitem_set_visible(group, false);
+		CHECK(becomes("off"), "in a hidden group: told '%s'", told().c_str());
+		obs_sceneitem_set_visible(group, true);
+		CHECK(becomes("preview"), "in a group: told '%s'", told().c_str());
+		fake_set_preview(nullptr);
+		fake_fire_event(OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED);
+		CHECK(becomes("off"), "without Studio Mode: told '%s'", told().c_str());
+		obs_source_dec_showing(src);
+		obs_scene_release(outer);
+
+		// The same phone in a second source, there typed as a name.
+		obs_data_t *same = obs_data_create();
+		obs_data_set_string(same, "host", ("localhost:" + std::to_string(g_phone_port)).c_str());
+		obs_data_set_int(same, "srt_port", 9999);
+		obs_source_t *twin = obs_source_create("ntj_mcam_source", "Twin", same, nullptr);
+		obs_data_release(same);
+		obs_set_output_source(0, twin);
+		CHECK(becomes("program"), "told '%s'", told().c_str());
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		bool steady = true;
+		for (int i = 0; i < 25; i++) {
+			steady = steady && told() == "program";
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		CHECK(steady, "two sources with the same phone contradict each other");
+		obs_set_output_source(0, src);
+		obs_source_release(twin);
+		CHECK(wait_until([] { return alive("browser_source") == 1; }, 3000));
+
+		obs_source_dec_showing(scene_src);
+		obs_scene_release(scene);
+		CHECK(becomes("program"), "told '%s'", told().c_str());
+		CHECK(wait_until([&] { return status_of(src) == "Fake Phone: WebRTC, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
 	}
 
 	step("switch to SRT: the Browser Source stays until the new picture is there");
@@ -536,7 +998,8 @@ int main(int argc, char **argv)
 	const char *ndi_phone = "FAKE-PHONE (NTJ MCam)";
 	phone("{\"protocol\":\"ndi\",\"ndi\":{\"source\":\"FAKE-PHONE (NTJ MCam)\"}}");
 	CHECK(wait_until([&] {
-		      return status_of(src) == "Fake Phone: NDI needs the free NDI 6 Runtime. Download: https://ndi.link/NDIRedistV6, then restart OBS.";
+		      return status_of(src) == "Fake Phone: NDI needs the free NDI 6 Runtime. On Linux it is part of the free NDI SDK for Linux; the README of this plugin says how to "
+				"install it. Download: https://ndi.video/for-developers/ndi-sdk/, then restart OBS.";
 	      }, 3000), "status '%s'", status_of(src).c_str());
 	CHECK(wait_until([] { return alive_all() == 0; }, 3000));
 
@@ -548,13 +1011,29 @@ int main(int argc, char **argv)
 	CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 2000), "status '%s'", status_of(src).c_str());
 
 	step("the phone answers, but its NDI picture does not come");
-	CHECK(wait_until([&] { return status_of(src).find("No picture comes. Allow OBS in the Windows firewall") != std::string::npos; }, 8000),
+	CHECK(wait_until([&] { return status_of(src).find("No picture comes. Allow OBS in the firewall of this computer") != std::string::npos; }, 8000),
 	      "status '%s'", status_of(src).c_str());
 	{
 		g_peak = 0;
 		NdiCamera camera(ndi_phone);
 		CHECK(wait_until([&] { return status_of(src) == "Fake Phone: NDI, 1280 x 720"; }, 3000), "status '%s'", status_of(src).c_str());
 		CHECK(wait_until([] { return g_peak > 0.2f; }, 4000), "no sound from the NDI camera, peak %f", (double)g_peak.load());
+
+		step("NDI's own tally says the same: shown by something else is not PREVIEW");
+		{
+			auto tally = [&] {
+				FakeNdiRecvInfo ri = {};
+				fake_ndi_receiver_info(fake_ndi_receiver_find(ndi_phone), &ri);
+				return ri.tally_program * 2 + ri.tally_preview;
+			};
+			CHECK(wait_until([&] { return tally() == 3; }, 2000), "on air: %d", tally());
+			obs_source_inc_showing(src);
+			obs_set_output_source(0, nullptr);
+			CHECK(wait_until([&] { return tally() == 0; }, 2000), "only shown: %d", tally());
+			obs_set_output_source(0, src);
+			obs_source_dec_showing(src);
+			CHECK(wait_until([&] { return tally() == 3; }, 2000), "on air again: %d", tally());
+		}
 
 		step("from NDI to SRT and back: the old picture stays until the new one is there");
 		m = mark();
@@ -650,7 +1129,7 @@ int main(int argc, char **argv)
 		const char *mode;
 		const char *status;
 	};
-	const Case cases[] = {{"wrong_app", "Not an NTJ MCam phone"},
+	const Case cases[] = {{"wrong_app", "Not a Bildfunk phone"},
 			      {"wrong_api", "Phone uses another API version"},
 			      {"html", "Phone sent invalid data"},
 			      {"bad_json", "Phone sent invalid data"},
@@ -751,8 +1230,12 @@ int main(int argc, char **argv)
 		obs_data_release(log);
 	}
 
+	test_phone_list();
+
 	step("OBS closes");
+	const int64_t closing = now_ms();
 	fake_fire_event(OBS_FRONTEND_EVENT_EXIT);
+	CHECK(now_ms() - closing < 1000, "closing took %lld ms", (long long)(now_ms() - closing));
 	CHECK(fake_ndi_receiver_count() == 0);
 	CHECK(fake_ndi_initialized() == 1); // until the plugin is unloaded
 

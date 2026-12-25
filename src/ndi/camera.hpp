@@ -1,4 +1,4 @@
-// An own OBS source that receives one NDI camera. It is the child of "NTJ MCam Phone" for the phones, and
+// An own OBS source that receives one NDI camera. It is the child of "Bildfunk Phone" for the phones, and
 // a visible source for any other NDI camera.
 #pragma once
 
@@ -35,5 +35,9 @@ struct CameraStats {
 };
 // Of a source of type kCameraId; empty for others. Any thread, never waits for the network.
 CameraStats camera_stats(obs_source_t *source);
+
+// For a camera inside another source, which knows better than "somebody shows it" whether it is in the preview. From
+// then on only this counts for the camera's PREVIEW. Any thread; does nothing for other sources.
+void camera_set_preview(obs_source_t *source, bool preview);
 
 } // namespace ntj::ndi

@@ -1,5 +1,5 @@
 ; Windows installer (NSIS). Built by docker/build-windows.sh:
-;   makensis -DVERSION=0.1.0 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> windows.nsi
+;   makensis -DVERSION=0.1.2 -DFILES=<folder with the plugin> -DOUTPUT=<installer.exe> windows.nsi
 ; Silent: installer.exe /S and "C:\ProgramData\obs-studio\plugins\ntj-obs-mcam\uninstall.exe" /S
 
 Target amd64-unicode
@@ -31,9 +31,9 @@ VIAddVersionKey "LegalCopyright" "GPL-2.0-or-later"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "${NAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This adds the source $\"NTJ MCam Phone$\" to OBS Studio. It shows the camera of a phone with the app NTJ MCam and follows the protocol chosen on the phone.$\r$\n$\r$\nIt also receives other NDI${U+00AE} cameras and can send the picture of OBS over NDI. For that, this PC needs the free NDI 6 Runtime. WebRTC and SRT need nothing else.$\r$\n$\r$\nClose OBS Studio before you go on.$\r$\n$\r$\nNDI${U+00AE} is a registered trademark of Vizrt NDI AB. https://ndi.video/"
+!define MUI_WELCOMEPAGE_TEXT "This adds the source $\"Bildfunk Phone$\" to OBS Studio. It shows the camera of a phone with the Bildfunk app and follows the protocol chosen on the phone.$\r$\n$\r$\nIt also receives other NDI${U+00AE} cameras and can send the picture of OBS over NDI. For that, this PC needs the free NDI 6 Runtime. WebRTC and SRT need nothing else.$\r$\n$\r$\nClose OBS Studio before you go on.$\r$\n$\r$\nNDI${U+00AE} is a registered trademark of Vizrt NDI AB. https://ndi.video/"
 !define MUI_FINISHPAGE_TITLE "Installed"
-!define MUI_FINISHPAGE_TEXT "Start OBS Studio, add the source $\"NTJ MCam Phone$\" and type the address shown on the phone.$\r$\n$\r$\nWhen Windows asks, allow OBS Studio on private networks. NDI and SRT need it.$\r$\n$\r$\n$NdiHint"
+!define MUI_FINISHPAGE_TEXT "Start OBS Studio, add the source $\"Bildfunk Phone$\" and type the address shown on the phone.$\r$\n$\r$\nWhen Windows asks, allow OBS Studio on private networks. NDI and SRT need it.$\r$\n$\r$\n$NdiHint"
 ; The link is shown only when the NDI Runtime is missing (see FinishShow).
 !define MUI_FINISHPAGE_LINK "Get the free NDI 6 Runtime (download from NDI)"
 !define MUI_FINISHPAGE_LINK_LOCATION "https://ndi.link/NDIRedistV6"

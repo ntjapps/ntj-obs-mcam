@@ -1,9 +1,9 @@
 #!/bin/bash
 # Linux tests and Windows build, both in capped Docker containers.
-# Nothing is installed on this machine. Result: dist/
+# Nothing is installed on this machine. Result: dist/. The macOS package is built on a Mac: packaging/macos/build.sh
 #
 #   ./build.sh            everything
-#   ./build.sh linux      Linux build, unit tests, integration test
+#   ./build.sh linux      Linux build, unit tests, integration test, .deb and .tar.gz
 #   ./build.sh windows    Windows x64 DLL and installer; the installer is tried in Wine
 #
 # Needs Docker and network access (Ubuntu packages, OBS release files from GitHub).
@@ -48,7 +48,7 @@ mkdir -p "$root/dist" "$root/.cache"
 if [ "$what" = all ] || [ "$what" = linux ]; then
   prepare "$linux_image" prepare-linux.sh
   need_room
-  rm -rf "$root/dist/linux"
+  rm -rf "$root/dist/linux" "$root"/dist/*-linux-x86_64.*
   docker run --rm "${caps[@]}" \
     -v "$root:/src:ro" -v "$root/dist:/out" \
     "$linux_image" bash /src/docker/build-linux.sh

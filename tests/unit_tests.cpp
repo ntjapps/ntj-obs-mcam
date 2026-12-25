@@ -25,6 +25,8 @@
 
 using namespace mcam;
 
+void test_discovery(); // discovery_tests.cpp
+
 // ---------------------------------------------------------------- helpers
 
 static RawStatus good_raw(const char *protocol = "webrtc")
@@ -193,6 +195,32 @@ static void test_validation()
 		r.live = RawValue::integer(1);
 		CHECK(validate_status(r).failure == Failure::Invalid);
 	}
+	{ // codec: these five and nothing else, never an error
+		const struct { const char *code; Codec codec; } known[] = {
+			{"h265", Codec::H265}, {"h264", Codec::H264}, {"vp8", Codec::Vp8}, {"vp9", Codec::Vp9}, {"av1", Codec::Av1}};
+		for (const auto &k : known) {
+			for (const char *protocol : {"webrtc", "srt", "ndi"}) {
+				RawStatus r = good_raw(protocol);
+				r.codec = RawValue::string(k.code);
+				v = validate_status(r);
+				CHECK(v.failure == Failure::None && v.status.codec == k.codec);
+			}
+		}
+		const RawValue odd[] = {RawValue(), RawValue::null(), RawValue::object(), RawValue::integer(265), RawValue::real(1.5),
+					RawValue::boolean(true), RawValue::string(""), RawValue::string("H265"), RawValue::string("h265 "),
+					RawValue::string("hevc"), RawValue::string("<b>h265</b>"), RawValue::string(std::string("h265\0x", 6)),
+					RawValue::string(std::string(100000, 'h'))};
+		for (const RawValue &o : odd) {
+			RawStatus r = good_raw();
+			r.codec = o;
+			v = validate_status(r);
+			CHECK(v.failure == Failure::None && v.status.live && v.status.codec == Codec::None);
+		}
+		RawStatus off = good_raw(); // nothing is sent, so nothing is in use
+		off.live = RawValue::boolean(false);
+		off.codec = RawValue::string("h265");
+		CHECK(validate_status(off).status.codec == Codec::None);
+	}
 	{ // sizes
 		const int64_t bad[] = {0, -1, 7681, 100000, 9223372036854775807LL};
 		for (int64_t b : bad) {
@@ -282,6 +310,98 @@ static void test_phone_name()
 
 // ----------------------------------------------------------------- decision
 
+static void test_chosen_phone()
+{
+	const std::string id = "5f0c6f7e9a3b4c1d8e2f7a6b5c4d3e2f";
+	const std::string other = "00000000000000000000000000000b0b";
+	CHECK(valid_phone_id(id));
+	CHECK(!valid_phone_id("") && !valid_phone_id(id + "0") && !valid_phone_id(id.substr(1)) && !valid_phone_id("5F" + id.substr(2)));
+
+	RawStatus raw = good_raw();
+	CHECK_STR(validate_status(raw).status.id, ""); // an app from before the discovery
+	for (const RawValue &bad : {RawValue::string("nonsense"), RawValue::integer(5), RawValue::null()}) {
+		raw.id = bad;
+		ValidationResult v = validate_status(raw);
+		CHECK(v.failure == Failure::None && v.status.id.empty());
+		expect_phone(v, "");
+		CHECK(v.failure == Failure::None);
+		expect_phone(v, id);
+		CHECK(v.failure == Failure::OtherPhone);
+	}
+	raw.id = RawValue::string(id);
+	ValidationResult v = validate_status(raw);
+	CHECK_STR(v.status.id, id);
+	expect_phone(v, id);
+	CHECK(v.failure == Failure::None && v.status.live);
+	expect_phone(v, other);
+	CHECK(v.failure == Failure::OtherPhone && !v.status.live && v.status.id.empty());
+	v.failure = Failure::Invalid; // the first reason stays
+	expect_phone(v, id);
+	CHECK(v.failure == Failure::Invalid);
+
+	Settings s = cfg();
+	s.tally = Tally::Program;
+	CHECK_STR(receiver_body(s), "{\"srtPort\":9999,\"tally\":\"program\"}");
+	s.phone_id = id;
+	CHECK_STR(receiver_body(s), "{\"srtPort\":9999,\"tally\":\"program\",\"phone\":\"" + id + "\"}");
+	s.phone_id = "\",\"x\":\"";
+	CHECK_STR(receiver_body(s), "{\"srtPort\":9999,\"tally\":\"program\"}");
+
+	const Availability all;
+	s.phone_id = id;
+	PhoneStatus st = status_of(Protocol::WebRtc);
+	st.id = id;
+	Decision d = decide(s, seen(st, 1000), 1100, all);
+	CHECK(d.child.has_value());
+	st.id = other;
+	d = decide(s, seen(st, 1000), 1100, all);
+	CHECK(!d.child && d.phone_name.empty());
+	CHECK_STR(d.status, "Another phone has this address now, looking for the chosen phone");
+	s.phone_name = "Cam 1";
+	Observation o;
+	o.last_failure = Failure::OtherPhone;
+	CHECK_STR(decide(s, o, 1000, all).status, "Another phone has this address now, looking for Cam 1");
+	CHECK(must_search(s, o, 1000));
+	o.last_failure = Failure::Unreachable;
+	CHECK_STR(decide(s, o, 1000, all).status, "Phone not reachable, looking for Cam 1");
+	CHECK(must_search(s, o, 1000));
+	o = Observation();
+	CHECK(!must_search(s, o, 1000)); // at a start the last address is asked first
+	st.id = id;
+	o = seen(st, 1000);
+	o.last_failure = Failure::Unreachable;
+	CHECK(!must_search(s, o, 1000 + kSearchAfterMs)); // one lost answer
+	CHECK(must_search(s, o, 1001 + kSearchAfterMs));
+	s.address.clear();
+	CHECK_STR(decide(s, Observation(), 1000, all).status, "Looking for Cam 1");
+	CHECK(must_search(s, Observation(), 1000));
+	s = cfg(); // typed: never
+	o.last_failure = Failure::Unreachable;
+	CHECK(!must_search(s, o, 100000));
+	CHECK_STR(decide(s, Observation(), 1000, all).status, "Phone not reachable");
+}
+
+static void test_address_turn()
+{
+	const std::vector<std::string> heard = {"c", "b", "a"}; // only the one heard first is right
+	AddressTurn turn;
+	std::string at = "old";
+	std::string order;
+	for (int i = 0; i < 9; i++) {
+		at = turn.next(heard, "old", at);
+		order += at + " ";
+	}
+	CHECK_STR(order, "c b a old c b a old c ");
+	CHECK_STR(turn.next({"new", "c", "b", "a"}, "old", at), "new"); // one that comes later does not have to wait
+	turn.answered();
+	CHECK_STR(turn.next(heard, "c", "a"), "c");
+	CHECK_STR(turn.next({"b"}, "", "b"), ""); // no other one
+	CHECK_STR(turn.next({}, "a", "a"), "");
+	CHECK_STR(turn.next({}, "", ""), "");
+	CHECK_STR(turn.next({}, "a", ""), "a");
+	CHECK_STR(turn.next({}, "a", "gone"), "a"); // back to where it was, when nothing is heard any more
+}
+
 static void test_decide()
 {
 	Availability all;
@@ -296,7 +416,7 @@ static void test_decide()
 
 	{ // address and port problems
 		Decision d = decide(cfg(""), Observation(), t0, all);
-		CHECK_STR(d.status, "Enter the phone address (the app shows it at the top left)");
+		CHECK_STR(d.status, "Choose the phone in the list, or type its address (the Bildfunk app shows it at the top left)");
 		CHECK(!d.child);
 		d = decide(cfg("bad host"), Observation(), t0, all);
 		CHECK_STR(d.status, "Phone address is not valid");
@@ -309,7 +429,7 @@ static void test_decide()
 		CHECK_STR(d.status, "Phone not reachable");
 		Observation o;
 		o.last_failure = Failure::NotMcam;
-		CHECK_STR(decide(cfg(), o, t0, all).status, "Not an NTJ MCam phone");
+		CHECK_STR(decide(cfg(), o, t0, all).status, "Not a Bildfunk phone");
 		o.last_failure = Failure::WrongApi;
 		CHECK_STR(decide(cfg(), o, t0, all).status, "Phone uses another API version");
 		o.last_failure = Failure::Invalid;
@@ -348,6 +468,31 @@ static void test_decide()
 		CHECK_STR(find(*nd.child, "url")->str, "http://192.168.1.20:8080/");
 		Decision v6 = decide(cfg("[fe80::1]"), seen(status_of(Protocol::WebRtc), t0), t0, all);
 		CHECK_STR(find(*v6.child, "url")->str, "http://[fe80::1]:8080/");
+	}
+	{ // the codec: only of a picture that this PC gets, and it changes nothing else
+		PhoneStatus st = status_of(Protocol::WebRtc);
+		CHECK(decide(cfg(), seen(st, t0), t0, all).codec == Codec::None);
+		const ChildSpec before = *decide(cfg(), seen(st, t0), t0, all).child;
+		st.codec = Codec::H265;
+		Decision d = decide(cfg(), seen(st, t0), t0, all);
+		CHECK(d.codec == Codec::H265 && *d.child == before);
+		CHECK_STR(d.status, "WebRTC, 1280 x 720");
+		CHECK(decide(cfg(), seen(st, t0), t0 + 6000, all).codec == Codec::None);
+		Availability no_browser;
+		no_browser.browser = false;
+		CHECK(decide(cfg(), seen(st, t0), t0, no_browser).codec == Codec::None);
+		st.protocol = Protocol::Srt;
+		CHECK(decide(cfg(), seen(st, t0), t0, all).codec == Codec::H265);
+		st.srt_to_you = false;
+		CHECK(decide(cfg(), seen(st, t0), t0, all).codec == Codec::None);
+
+		CHECK_STR(codec_label(Codec::None), "");
+		CHECK_STR(codec_name(Codec::Av1), "AV1");
+		CHECK_STR(codec_label(Codec::Vp9), codec_label(Codec::Vp8).replace(codec_label(Codec::Vp8).find("VP8"), 3, "VP9"));
+		CHECK_STR(status_with_codec("Tom & Ann: SRT", Codec::None), "Tom & Ann: SRT");
+		CHECK_STR(status_with_codec("Tom & Ann: SRT", Codec::H264),
+			  "Tom &amp; Ann: SRT&nbsp; <span style=\"background-color:#1a5a9e;color:#ffffff;font-weight:bold\">&nbsp;H.264&nbsp;</span>");
+		CHECK(codec_label(Codec::H265).find("background-color:#1b6e2e") != std::string::npos);
 	}
 	{ // srt
 		Decision d = decide(cfg("1.2.3.4", 10000), seen(status_of(Protocol::Srt), t0), t0, all);
@@ -399,6 +544,13 @@ static void test_decide()
 		CHECK(!d.child);
 		d = decide(cfg(), seen(status_of(Protocol::Srt), t0), t0, none);
 		CHECK_STR(d.status, "Media Source is not available");
+		CHECK(!d.child);
+	}
+	{ // macOS does not let OBS use the local network
+		Observation o;
+		o.last_failure = Failure::NotAllowed;
+		Decision d = decide(cfg(), o, t0, all);
+		CHECK_STR(d.status, "Phone not reachable (allow OBS in System Settings, Privacy & Security, Local Network)");
 		CHECK(!d.child);
 	}
 	{ // gone after 5 seconds without an answer, not before
@@ -643,11 +795,21 @@ struct TestServer {
 	}
 };
 
+#ifdef __APPLE__
+constexpr int kNoSignal = 0; // there it is an option of the socket
+#else
+constexpr int kNoSignal = MSG_NOSIGNAL;
+#endif
+
 static void send_all(int c, const std::string &s)
 {
+#ifdef __APPLE__
+	const int on = 1;
+	setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
 	size_t off = 0;
 	while (off < s.size()) {
-		ssize_t n = send(c, s.data() + off, s.size() - off, MSG_NOSIGNAL);
+		ssize_t n = send(c, s.data() + off, s.size() - off, kNoSignal);
 		if (n <= 0)
 			return;
 		off += static_cast<size_t>(n);
@@ -798,6 +960,11 @@ static void test_http_client()
 		CHECK(!r.ok);
 		CHECK_STR(r.error, "stopped");
 		CHECK(secs < 0.3);
+	}
+	{ // the phone goes while the request is being sent: an error, and no signal that would end OBS
+		TestServer srv([](int) {});
+		HttpResult r = http_post("127.0.0.1", srv.port, "127.0.0.1", "/", "application/json", std::string(30000000, 'x'), lim, never);
+		CHECK(!r.ok && !r.no_route);
 	}
 	{ // nothing listens on the port
 		int probe = socket(AF_INET, SOCK_STREAM, 0);
@@ -968,6 +1135,76 @@ static void test_poller()
 		Snapshot fresh = p.snapshot();
 		CHECK(fresh.obs.last_ok && fresh.obs.last_ok->protocol == Protocol::Srt); // from 10.0.0.2
 	}
+	{ // another chosen phone is like another address; another phone at the address ends the picture at once
+		std::atomic<int> answer{0};
+		Poller p([&](const Settings &s, const PhoneAddress &, const std::atomic<bool> &) {
+			FetchResult r;
+			r.status = status_of(Protocol::Srt);
+			r.status.id = s.phone_id;
+			if (answer == 1)
+				r.failure = Failure::OtherPhone;
+			return r;
+		});
+		Settings s = cfg("127.0.0.1");
+		s.phone_id = "a";
+		p.set_settings(s);
+		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+		s.phone_name = "Cam 1"; // no reason to ask again
+		p.set_settings(s);
+		CHECK(p.snapshot().obs.last_ok.has_value());
+		s.phone_id = "b";
+		p.set_settings(s);
+		Snapshot snap = p.snapshot();
+		CHECK(!snap.obs.last_ok || snap.obs.last_ok->id == "b");
+		CHECK(eventually([&] { auto o = p.snapshot().obs.last_ok; return o && o->id == "b"; }));
+		answer = 1;
+		CHECK(eventually([&] { return p.snapshot().obs.last_failure == Failure::OtherPhone; }));
+		CHECK(!p.snapshot().obs.last_ok);
+	}
+	{ // a new tally is told at once and forgets nothing about the phone; new settings keep it
+		std::mutex m;
+		std::vector<Tally> told;
+		Poller p([&](const Settings &s, const PhoneAddress &, const std::atomic<bool> &) {
+			std::lock_guard<std::mutex> lk(m);
+			told.push_back(s.tally);
+			FetchResult r;
+			r.status = status_of(Protocol::WebRtc);
+			return r;
+		});
+		auto last = [&] {
+			std::lock_guard<std::mutex> lk(m);
+			return told.empty() ? Tally::Off : told.back();
+		};
+		p.set_settings(cfg("127.0.0.1"));
+		CHECK(eventually([&] { return p.snapshot().obs.last_ok.has_value(); }));
+		bool prompt = false; // as above: one prompt try of a few is enough
+		Tally next = Tally::Program;
+		for (int attempt = 0; attempt < 5 && !prompt; attempt++) {
+			const auto t = clock::now();
+			p.set_tally(next);
+			CHECK(p.snapshot().obs.last_ok.has_value());
+			CHECK(eventually([&] { return last() == next; }));
+			prompt = clock::now() - t < std::chrono::milliseconds(500);
+			next = next == Tally::Program ? Tally::Preview : Tally::Program;
+		}
+		CHECK(prompt);
+		p.set_tally(Tally::Program);
+		CHECK(eventually([&] { return last() == Tally::Program; }));
+		size_t before;
+		{
+			std::lock_guard<std::mutex> lk(m);
+			before = told.size();
+		}
+		p.set_settings(cfg("127.0.0.2"));
+		CHECK(eventually([&] {
+			std::lock_guard<std::mutex> lk(m);
+			return told.size() > before;
+		}));
+		CHECK(last() == Tally::Program);
+		CHECK_STR(tally_code(Tally::Off), "off");
+		CHECK_STR(tally_code(Tally::Preview), "preview");
+		CHECK_STR(tally_code(Tally::Program), "program");
+	}
 	{ // stop ends the thread promptly when the fetch honours the flag
 		Poller p([](const Settings &, const PhoneAddress &, const std::atomic<bool> &stop) {
 			for (int i = 0; i < 1000 && !stop; i++)
@@ -1086,54 +1323,80 @@ static void test_doctor_full_ndi()
 	const DoctorPhone srt = phone_for_doctor(Protocol::Srt, 1920, 1080, 30);
 
 	// the measured figures of full NDI for the phone's size and rate
-	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 30)}, "0.1.0").network_down_kbps == 75000);
-	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 0)}, "0.1.0").network_down_kbps == 75000);
-	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1080, 1920, 30)}, "0.1.0").network_down_kbps == 113000);
-	ntj::doctor::Section s = build_doctor_section({phone_for_doctor(Protocol::Ndi, 1920, 1080, 60)}, "0.1.0");
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 30)}, "0.1.2").network_down_kbps == 75000);
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1280, 720, 0)}, "0.1.2").network_down_kbps == 75000);
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Ndi, 1080, 1920, 30)}, "0.1.2").network_down_kbps == 113000);
+	ntj::doctor::Section s = build_doctor_section({phone_for_doctor(Protocol::Ndi, 1920, 1080, 60)}, "0.1.2");
 	CHECK(s.network_down_kbps == 137000);
 	CHECK(has(all_notes(s), "30 is enough for most shows and takes about half the processor time."));
 
 	// receiving costs the processor the same, whatever the kind of video
 	ntj::doctor::Context ctx;
 	ctx.cores = 4;
-	const double ndi_cpu = ntj::doctor::impact_of(build_doctor_section({ndi}, "0.1.0"), ctx).cpu_percent;
+	const double ndi_cpu = ntj::doctor::impact_of(build_doctor_section({ndi}, "0.1.2"), ctx).cpu_percent;
 	CHECK(ndi_cpu > 0);
-	CHECK(ndi_cpu == ntj::doctor::impact_of(build_doctor_section({srt}, "0.1.0"), ctx).cpu_percent);
+	CHECK(ndi_cpu == ntj::doctor::impact_of(build_doctor_section({srt}, "0.1.2"), ctx).cpu_percent);
 
 	// a phone that is off now and was on NDI is planned as full NDI too
 	DoctorPhone off = ndi;
 	off.reachable = false;
-	s = build_doctor_section({off}, "0.1.0");
+	s = build_doctor_section({off}, "0.1.2");
 	CHECK(s.network_down_kbps == 113000);
 	CHECK(has(all_notes(s), "counted as full NDI"));
 	DoctorNdi missing;
 	missing.runtime = NdiRuntime::Missing;
-	CHECK(has(warnings(build_doctor_section({off}, "0.1.0", missing)), "NDI 6 Runtime is not installed"));
+	CHECK(has(warnings(build_doctor_section({off}, "0.1.2", missing)), "NDI 6 Runtime is not installed"));
 
 	// four phones fit on a gigabit port, and full NDI alone does not set off the Wi-Fi warning of WebRTC and SRT
-	s = build_doctor_section({ndi, ndi, ndi, ndi}, "0.1.0");
+	s = build_doctor_section({ndi, ndi, ndi, ndi}, "0.1.2");
 	CHECK(s.network_down_kbps == 452000);
 	CHECK(warnings(s).empty());
 	CHECK(s.notes.size() == 1 && arrives_whole(s));
 
 	// above 700 Mbps the gigabit port is too small: from the seventh phone at 1080p30
 	std::vector<DoctorPhone> many(6, ndi);
-	CHECK(warnings(build_doctor_section(many, "0.1.0")).empty());
+	CHECK(warnings(build_doctor_section(many, "0.1.2")).empty());
 	many.push_back(ndi);
-	s = build_doctor_section(many, "0.1.0");
+	s = build_doctor_section(many, "0.1.2");
 	CHECK(s.network_down_kbps == 791000);
 	CHECK(has(warnings(s), "The phones send about 791 Mbps together. Plan with at most about 700 Mbps on a gigabit port"));
 	CHECK(arrives_whole(s));
 
 	// mixed: the total has both, the Wi-Fi warning counts WebRTC and SRT only
-	s = build_doctor_section({ndi, srt, srt}, "0.1.0");
+	s = build_doctor_section({ndi, srt, srt}, "0.1.2");
 	CHECK(s.network_down_kbps == 133000);
 	CHECK(warnings(s).empty());
 	CHECK(has(all_notes(s), "WebRTC and SRT from a phone") && has(all_notes(s), "counted as full NDI"));
-	s = build_doctor_section({ndi, srt, srt, srt}, "0.1.0");
+	s = build_doctor_section({ndi, srt, srt, srt}, "0.1.2");
 	CHECK(s.network_down_kbps == 143000);
 	CHECK(has(warnings(s), "The phones on WebRTC and SRT send about 30 Mbps together."));
 	CHECK(arrives_whole(s));
+
+	// a phone that names a codec with NDI sends compressed NDI
+	DoctorPhone hx = ndi;
+	hx.codec = hx.shown_codec = Codec::H265;
+	s = build_doctor_section({hx}, "0.1.2");
+	CHECK_STR(s.workloads[0].label, "Cam 1 (NDI, H.265)");
+	CHECK(s.network_down_kbps == 10000);
+	CHECK(has(all_notes(s), "WebRTC, SRT and compressed NDI from a phone") && !has(all_notes(s), "counted as full NDI"));
+	CHECK(arrives_whole(s));
+	DoctorNdi no_runtime;
+	no_runtime.runtime = NdiRuntime::Missing;
+	CHECK(has(all_notes(build_doctor_section({hx}, "0.1.2", no_runtime)), "the free NDI 6 Runtime is not installed"));
+
+	// when its picture does not come, no codec is named, but it still counts as compressed NDI
+	hx.shown_codec = Codec::None;
+	s = build_doctor_section({hx}, "0.1.2", no_runtime);
+	CHECK_STR(s.workloads[0].label, "Cam 1 (NDI)");
+	CHECK(s.network_down_kbps == 10000);
+
+	// the same for SRT that goes to another PC
+	DoctorPhone elsewhere = srt;
+	elsewhere.codec = Codec::H265;
+	s = build_doctor_section({elsewhere}, "0.1.2");
+	CHECK_STR(s.workloads[0].label, "Cam 1 (SRT)");
+	elsewhere.shown_codec = Codec::H265;
+	CHECK_STR(build_doctor_section({elsewhere}, "0.1.2").workloads[0].label, "Cam 1 (SRT, H.265)");
 }
 
 static void test_doctor_section()
@@ -1146,21 +1409,21 @@ static void test_doctor_section()
 	CHECK(phone_bitrate_kbps(7680, 4320, 240) <= 20000);
 
 	// no source at all, and a source without an address
-	ntj::doctor::Section s = build_doctor_section({}, "0.1.0");
+	ntj::doctor::Section s = build_doctor_section({}, "0.1.2");
 	CHECK_STR(s.plugin, "mcam");
-	CHECK_STR(s.plugin_version, "0.1.0");
+	CHECK_STR(s.plugin_version, "0.1.2");
 	CHECK_EQ(s.contract, ntj::doctor::kContract);
 	CHECK_STR(s.state, "There is no phone source in OBS.");
 	CHECK(s.workloads.empty() && s.network_down_kbps == 0);
 	DoctorPhone unset;
-	s = build_doctor_section({unset}, "0.1.0");
+	s = build_doctor_section({unset}, "0.1.2");
 	CHECK_STR(s.state, "No phone source has an address yet.");
 	CHECK(s.workloads.empty());
 
 	// a phone that cannot be reached is still counted, as planned load with its last known picture
 	DoctorPhone gone = phone_for_doctor(Protocol::Srt, 1920, 1080, 30);
 	gone.reachable = false;
-	s = build_doctor_section({gone}, "0.1.0");
+	s = build_doctor_section({gone}, "0.1.2");
 	CHECK_STR(s.state, "No phone can be reached.");
 	CHECK_EQ(s.workloads.size(), static_cast<size_t>(1));
 	CHECK(!s.workloads[0].active && s.workloads[0].width == 1920 && s.workloads[0].height == 1080);
@@ -1170,12 +1433,12 @@ static void test_doctor_section()
 	// with nothing known about it, 1280x720 at 30 is assumed and said
 	DoctorPhone unknown = gone;
 	unknown.width = unknown.height = unknown.fps = 0;
-	s = build_doctor_section({unknown}, "0.1.0");
+	s = build_doctor_section({unknown}, "0.1.2");
 	CHECK(s.workloads.size() == 1 && s.workloads[0].width == 1280 && s.workloads[0].height == 720 && s.workloads[0].fps == 30);
 	CHECK(has(all_notes(s), "1280x720 at 30 frames per second is assumed"));
 
 	// WebRTC and SRT: about 10 Mbps at 1080p30
-	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0");
+	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.2");
 	CHECK_STR(s.state, "1 phone reached, 1 live.");
 	CHECK_EQ(s.workloads.size(), static_cast<size_t>(1));
 	CHECK(s.workloads[0].kind == ntj::doctor::Kind::Receive && s.workloads[0].active);
@@ -1189,7 +1452,7 @@ static void test_doctor_section()
 
 	// NDI counts as full NDI, the app's default
 	DoctorPhone ndi = phone_for_doctor(Protocol::Ndi, 1920, 1080, 30, false);
-	s = build_doctor_section({ndi}, "0.1.0");
+	s = build_doctor_section({ndi}, "0.1.2");
 	CHECK_STR(s.state, "1 phone reached, 0 live.");
 	CHECK(!s.workloads[0].active);
 	CHECK(s.network_down_kbps == 113000);
@@ -1201,10 +1464,10 @@ static void test_doctor_section()
 
 	// an unknown frame rate is assumed and said; 60 frames per second gets advice
 	DoctorPhone nofps = phone_for_doctor(Protocol::WebRtc, 1280, 720, 0);
-	s = build_doctor_section({nofps}, "0.1.0");
+	s = build_doctor_section({nofps}, "0.1.2");
 	CHECK(s.workloads[0].fps == 30 && s.network_down_kbps == 6000);
 	CHECK(has(all_notes(s), "did not say its frame rate"));
-	s = build_doctor_section({phone_for_doctor(Protocol::WebRtc, 1920, 1080, 60)}, "0.1.0");
+	s = build_doctor_section({phone_for_doctor(Protocol::WebRtc, 1920, 1080, 60)}, "0.1.2");
 	CHECK(s.network_down_kbps == 15000);
 	CHECK(has(all_notes(s), "sends 60 frames per second"));
 
@@ -1213,7 +1476,7 @@ static void test_doctor_section()
 	DoctorPhone b = a, c = a;
 	b.name.clear();
 	std::vector<DoctorPhone> three = {a, b, c};
-	s = build_doctor_section(three, "0.1.0");
+	s = build_doctor_section(three, "0.1.2");
 	CHECK_STR(s.state, "3 phones reached, 3 live.");
 	CHECK_STR(s.workloads[1].label, "Phone 2 (SRT)");
 	CHECK(s.network_down_kbps == 30000);
@@ -1221,7 +1484,7 @@ static void test_doctor_section()
 	for (const auto &n : s.notes)
 		warned = warned || (n.level == ntj::doctor::Level::Warning && has(n.text, "30 Mbps"));
 	CHECK(warned);
-	s = build_doctor_section({a, a}, "0.1.0");
+	s = build_doctor_section({a, a}, "0.1.2");
 	for (const auto &n : s.notes)
 		CHECK(n.level != ntj::doctor::Level::Warning);
 
@@ -1230,10 +1493,10 @@ static void test_doctor_section()
 	// NDI: nothing is said while nobody uses it, even when the runtime is missing
 	DoctorNdi none;
 	none.runtime = NdiRuntime::Missing;
-	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0", none);
+	s = build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.2", none);
 	CHECK(s.workloads.size() == 1 && !has(all_notes(s), "NDI"));
 	// a phone with NDI and no runtime is a warning
-	s = build_doctor_section({ndi}, "0.1.0", none);
+	s = build_doctor_section({ndi}, "0.1.2", none);
 	CHECK(has(all_notes(s), "the free NDI 6 Runtime is not installed"));
 	CHECK(s.notes.back().level == ntj::doctor::Level::Warning);
 	// cameras of the same size are one line; one that is not connected costs nothing
@@ -1249,7 +1512,7 @@ static void test_doctor_section()
 	small.height = 720;
 	away.connected = false;
 	many.cameras = {cam, small, cam, away};
-	s = build_doctor_section({}, "0.1.0", many);
+	s = build_doctor_section({}, "0.1.2", many);
 	CHECK_EQ(s.workloads.size(), static_cast<size_t>(2));
 	CHECK(s.workloads[0].count == 2 && s.workloads[0].width == 1920 && s.workloads[0].active);
 	CHECK(s.workloads[1].count == 1 && s.workloads[1].width == 1280);
@@ -1262,13 +1525,13 @@ static void test_doctor_section()
 	out.output_height = 1080;
 	out.output_fps = 30;
 	out.output_kbps = 113000;
-	s = build_doctor_section({}, "0.1.0", out);
+	s = build_doctor_section({}, "0.1.2", out);
 	CHECK(s.workloads.size() == 1 && s.workloads[0].kind == ntj::doctor::Kind::Send && !s.workloads[0].active);
 	CHECK(has(all_notes(s), "about 113 Mbps in your local network for each receiver"));
 	CHECK(has(all_notes(s), "Version 6.4 or later is best."));
 	CHECK(s.network_up_kbps == 0);
 	out.output_receivers = 1;
-	s = build_doctor_section({}, "0.1.0", out);
+	s = build_doctor_section({}, "0.1.2", out);
 	CHECK(s.workloads[0].active);
 	{ // nothing is cut or refused on the way to the doctor
 		ntj::doctor::ParseResult p = ntj::doctor::parse_section(ntj::doctor::section_to_json(s), "mcam");
@@ -1279,7 +1542,7 @@ static void test_doctor_section()
 	}
 
 	// what the doctor receives is what was built, and says nothing about an address
-	s = build_doctor_section(three, "0.1.0");
+	s = build_doctor_section(three, "0.1.2");
 	std::string json = ntj::doctor::section_to_json(s);
 	ntj::doctor::ParseResult r = ntj::doctor::parse_section(json, "mcam");
 	CHECK(r.ok && r.problems.empty());
@@ -1295,6 +1558,8 @@ int main()
 	test_address();
 	test_validation();
 	test_phone_name();
+	test_chosen_phone();
+	test_address_turn();
 	test_decide();
 	test_child_equality();
 	test_child_ready();
@@ -1304,6 +1569,7 @@ int main()
 	test_http_client();
 #endif
 	test_poller();
+	test_discovery();
 
 	std::printf("%d checks passed, %d failed\n", check::passes(), check::failures());
 	return check::failures() ? 1 : 0;
