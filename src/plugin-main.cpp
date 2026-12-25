@@ -10,6 +10,7 @@
 #include "ndi/output.hpp"
 #include "ndi/runtime.hpp"
 #include "version.hpp"
+#include "whip/output.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("ntj-obs-mcam", "en-US")
@@ -91,12 +92,14 @@ bool obs_module_load(void)
 	// The module's config folder follows OBS's portable mode; the NDI output keeps its settings in it.
 	char *config = obs_module_config_path("");
 	ntj::ndi::register_output(config ? config : "");
+	ntj::whip::register_output(config ? config : "");
 	bfree(config);
 
 	ntj::doctor::Provider doctor;
 	doctor.plugin = "mcam";
 	doctor.section = [] {
-		return ntj::doctor::section_to_json(mcam::build_doctor_section(mcam::doctor_phones(), NTJ_OBS_MCAM_VERSION, mcam::doctor_ndi()));
+		return ntj::doctor::section_to_json(mcam::build_doctor_section(mcam::doctor_phones(), NTJ_OBS_MCAM_VERSION, mcam::doctor_ndi(),
+									       ntj::whip::doctor_whip()));
 	};
 	ntj::doctor::register_provider(doctor);
 
@@ -110,6 +113,7 @@ MODULE_EXPORT void obs_module_post_load(void)
 	// Every plugin has registered its sources by now, and OBS has not loaded the scenes yet.
 	ntj::ndi::take_over_distroav_sources();
 	ntj::ndi::output_post_load();
+	ntj::whip::output_post_load();
 	obs_frontend_add_event_callback(on_frontend_event, nullptr);
 	g_event_callback = true;
 }
@@ -121,6 +125,7 @@ MODULE_EXPORT void obs_module_unload(void)
 	g_event_callback = false;
 	ntj::doctor::unload();
 	ntj::ndi::shut_down_output();
+	ntj::whip::shut_down_output();
 	ntj::ndi::stop_all_cameras();
 	// The NDI library is never closed here, and NDIlib_destroy is not called: OBS does not unload plugins either and the
 	// process ends next. A sender or thread that was left behind in a call that did not return would run in unmapped

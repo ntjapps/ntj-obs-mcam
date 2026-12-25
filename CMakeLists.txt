@@ -68,6 +68,15 @@ if(WIN32)
   target_link_libraries(ndi_core PUBLIC advapi32)
 endif()
 
+# "Send program by WHIP" (src/whip). whip_core has no libobs calls and is unit tested on its own.
+add_library(whip_core STATIC src/whip/logic.cpp)
+target_include_directories(whip_core PUBLIC src)
+target_compile_options(whip_core PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+  target_compile_options(whip_core PRIVATE -fvisibility=hidden)
+endif()
+target_link_libraries(whip_core PUBLIC doctor_core)
+
 if(NTJ_BUILD_TESTS OR NTJ_BUILD_HEADLESS_TEST)
   # A stand-in for NDI's own library, with the file name of the real one. fake_ndi_v5 plays a runtime that is too old.
   foreach(variant "" "_v5")
@@ -116,6 +125,11 @@ if(NTJ_BUILD_TESTS)
   target_compile_options(doctor_unit_tests PRIVATE -Wall -Wextra)
   target_link_libraries(doctor_unit_tests PRIVATE doctor_core)
   add_test(NAME doctor_unit_tests COMMAND doctor_unit_tests)
+
+  add_executable(whip_logic_test tests/whip_logic_test.cpp)
+  target_compile_options(whip_logic_test PRIVATE -Wall -Wextra)
+  target_link_libraries(whip_logic_test PRIVATE whip_core mcam_core)
+  add_test(NAME whip_logic_test COMMAND whip_logic_test)
 endif()
 
 if(NTJ_BUILD_PLUGIN OR NTJ_BUILD_HEADLESS_TEST)
@@ -162,11 +176,12 @@ if(NTJ_BUILD_PLUGIN)
     src/phone_client.cpp
     src/status_json.cpp
     src/ndi/camera.cpp
-    src/ndi/output.cpp)
+    src/ndi/output.cpp
+    src/whip/output.cpp)
   set_target_properties(ntj-obs-mcam PROPERTIES PREFIX "")
   target_include_directories(ntj-obs-mcam PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_compile_options(ntj-obs-mcam PRIVATE -Wall -Wextra)
-  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs ndi_core obs_for_plugin)
+  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs ndi_core whip_core obs_for_plugin)
 
   if(WIN32)
     target_link_options(ntj-obs-mcam PRIVATE

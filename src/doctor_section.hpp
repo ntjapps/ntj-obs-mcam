@@ -55,7 +55,19 @@ struct DoctorNdi {
 // Defined in plugin-main.cpp (libobs).
 DoctorNdi doctor_ndi();
 
+// What the doctor is told about "Send program by WHIP". Neither the address nor the token is in here, and must not be.
+struct DoctorWhip {
+	bool on = false;
+	bool sending = false;
+	bool on_card = true;                                          // false: the operator chose x264
+	ntj::doctor::Encoder encoder = ntj::doctor::Encoder::None; // the one that runs now, None when not known
+	int width = 0;
+	int height = 0;
+	double fps = 0;
+	int mbps = 0;
+};
+
 ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,
-					  const DoctorNdi &ndi = DoctorNdi());
+					  const DoctorNdi &ndi = DoctorNdi(), const DoctorWhip &whip = DoctorWhip());
 
 } // namespace mcam

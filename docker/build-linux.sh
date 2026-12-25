@@ -23,6 +23,7 @@ timeout 120 "$work/build/unit_tests"
 timeout 120 "$work/build/doctor_unit_tests"
 timeout 120 "$work/build/ndi_clock_test"
 timeout 120 "$work/build/ndi_output_logic_test"
+timeout 120 "$work/build/whip_logic_test"
 timeout 120 "$work/build/ndi_runtime_test" "$work/build/fake_ndi" "$work/build/fake_ndi_v5"
 
 echo "== NDI camera and NDI output in a real libobs, on a stand-in NDI library"

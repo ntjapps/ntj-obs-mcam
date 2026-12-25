@@ -117,8 +117,39 @@ static void add_ndi(ntj::doctor::Section &s, const DoctorNdi &ndi, bool phones_u
 	}
 }
 
+static void add_whip(ntj::doctor::Section &s, const DoctorWhip &whip)
+{
+	using namespace ntj::doctor;
+	if (!whip.on || whip.width <= 0 || whip.height <= 0)
+		return;
+	const Encoder encoder = whip.on_card ? whip.encoder : Encoder::X264;
+	if (encoder != Encoder::None) {
+		Workload w;
+		w.kind = Kind::Encode;
+		w.label = "Program by WHIP";
+		w.width = whip.width;
+		w.height = whip.height;
+		w.fps = whip.fps;
+		w.encoder = encoder;
+		w.preset = encoder == Encoder::X264        ? "veryfast"
+			   : encoder == Encoder::Nvenc     ? "p4"
+			   : encoder == Encoder::QuickSync ? "TU4"
+							   : "balanced";
+		w.rate_control = "cbr";
+		w.bitrate_kbps = whip.mbps * 1000;
+		w.bframes = 0;
+		w.profile = "high";
+		w.no_fallback = true; // it never goes over to x264 by itself
+		w.active = whip.sending;
+		s.workloads.push_back(w);
+	}
+	s.notes.push_back({Level::Advice, "Send program by WHIP needs an encoder of its own and about " + std::to_string(whip.mbps) +
+						  " Mbps in your local network, so use a network cable. It does not use the internet "
+						  "upload when the server is in the same network."});
+}
+
 ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,
-					  const DoctorNdi &ndi)
+					  const DoctorNdi &ndi, const DoctorWhip &whip)
 {
 	using namespace ntj::doctor;
 	Section s;
@@ -212,6 +243,7 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 						  "is about a tenth of that."});
 	}
 	add_ndi(s, ndi, any_ndi);
+	add_whip(s, whip);
 	if (down_kbps > kGigabitPlanKbps)
 		s.notes.push_back({Level::Warning, "The phones send about " + mbps(down_kbps) + " together. Plan with at most about " +
 							   mbps(kGigabitPlanKbps) +
