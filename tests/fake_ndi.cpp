@@ -13,6 +13,7 @@
 #include <Processing.NDI.Lib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -501,8 +502,10 @@ void lib_destroy()
 
 const char *lib_version()
 {
-	// Plain arrays: a thread_local with a destructor would keep this library from being unloaded.
-	static thread_local char text[256];
+	// Plain arrays, used in turn: thread_local could keep this library from being unloaded, and tests need that.
+	static char texts[64][256];
+	static std::atomic<unsigned> turn{0};
+	char (&text)[256] = texts[turn++ % 64];
 	std::lock_guard<std::mutex> l(g_mu);
 	copy_text(text, current_version());
 	return text;
@@ -1260,13 +1263,18 @@ const NDIlib_source_t *lib_send_get_source_name(NDIlib_send_instance_t h)
 	Send *s = send_of(h);
 	if (!s)
 		return nullptr;
-	static thread_local char name[256], url[64];
-	static thread_local NDIlib_source_t src;
-	copy_text(name, s->full_name);
-	copy_text(url, sender_url(*s));
-	src.p_ndi_name = name;
-	src.p_url_address = url;
-	return &src;
+	struct Place {
+		char name[256], url[64];
+		NDIlib_source_t src;
+	};
+	static Place places[64];
+	static unsigned turn = 0;
+	Place &p = places[turn++ % 64];
+	copy_text(p.name, s->full_name);
+	copy_text(p.url, sender_url(*s));
+	p.src.p_ndi_name = p.name;
+	p.src.p_url_address = p.url;
+	return &p.src;
 }
 
 // the table

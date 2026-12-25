@@ -36,6 +36,7 @@ struct HttpLimits {
 
 struct HttpResult {
 	bool ok = false; // an answer with a readable head and a complete body arrived
+	bool no_route = false; // the system has no way to that address, or does not let this program use it
 	int status = 0;
 	std::string body;
 	std::string error;

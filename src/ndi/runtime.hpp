@@ -13,8 +13,15 @@
 
 namespace ntj::ndi {
 
-// The one place for the address: README, installer, status texts and the doctor use the same one.
+// The one place for the address: README, installer and status texts use the same one.
+// Linux has no installer of the runtime alone: the library is part of NDI's SDK there.
+#ifdef _WIN32
 constexpr char kRuntimeUrl[] = "https://ndi.link/NDIRedistV6";
+#elif defined(__APPLE__)
+constexpr char kRuntimeUrl[] = "https://ndi.link/NDIRedistV6Apple";
+#else
+constexpr char kRuntimeUrl[] = "https://ndi.video/for-developers/ndi-sdk/";
+#endif
 constexpr char kNdiUrl[] = "https://ndi.video/";
 constexpr char kTrademark[] = "NDI\xC2\xAE is a registered trademark of Vizrt NDI AB.";
 

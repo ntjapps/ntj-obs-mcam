@@ -81,7 +81,7 @@ dll=/out/windows/ntj-obs-mcam/ntj-obs-mcam.dll
 echo "== imports of $dll"
 x86_64-w64-mingw32-objdump -p "$dll" > "$work/dump.txt"
 grep 'DLL Name' "$work/dump.txt" | sort -u | tee "$work/imports.txt"
-allowed='^\s*DLL Name: (obs\.dll|obs-frontend-api\.dll|KERNEL32\.dll|msvcrt\.dll|WS2_32\.dll|ADVAPI32\.dll|USER32\.dll|bcrypt\.dll|api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll)$'
+allowed='^\s*DLL Name: (obs\.dll|obs-frontend-api\.dll|KERNEL32\.dll|msvcrt\.dll|WS2_32\.dll|IPHLPAPI\.DLL|ADVAPI32\.dll|USER32\.dll|bcrypt\.dll|api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll)$'
 if grep -v -E "$allowed" "$work/imports.txt"; then
   echo "FAIL: the DLL imports something that is not obs.dll or a Windows system DLL"
   exit 1

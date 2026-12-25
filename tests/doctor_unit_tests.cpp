@@ -20,6 +20,14 @@
 
 using namespace ntj::doctor;
 
+#ifdef _WIN32
+#define NTJ_PROCESSOR_WINDOW "Task Manager"
+#elif defined(__APPLE__)
+#define NTJ_PROCESSOR_WINDOW "Activity Monitor"
+#else
+#define NTJ_PROCESSOR_WINDOW "the system monitor"
+#endif
+
 static bool contains(const std::string &hay, const std::string &needle)
 {
 	return hay.find(needle) != std::string::npos;
@@ -1305,7 +1313,7 @@ static void test_judging_details()
 	std::string total_text;
 	for (const Line &l : block_of(ht, 0).lines)
 		total_text += l.text + "\n";
-	CHECK(contains(total_text, "about 83% busy when everything runs (83% of what this processor can do now, which Task Manager shows as 57%)"));
+	CHECK(contains(total_text, "about 83% busy when everything runs (83% of what this processor can do now, which " NTJ_PROCESSOR_WINDOW " shows as 57%)"));
 	// with something planned, the converted figure and the planned share add up to the total
 	Section planned = sample_section();
 	planned.notes.clear();
@@ -1314,14 +1322,14 @@ static void test_judging_details()
 	total_text.clear();
 	for (const Line &l : block_of(ht, 0).lines)
 		total_text += l.text + "\n";
-	CHECK(contains(total_text, "83% of what this processor can do now, which Task Manager shows as 57%, plus "));
+	CHECK(contains(total_text, "83% of what this processor can do now, which " NTJ_PROCESSOR_WINDOW " shows as 57%, plus "));
 	// without hyper-threading the reading is the same everywhere and nothing needs explaining
 	ht.sections.clear();
 	ht.pc.physical_cores = 8;
 	total_text.clear();
 	for (const Line &l : block_of(ht, 0).lines)
 		total_text += l.text + "\n";
-	CHECK(contains(total_text, "about 57% busy when everything runs") && !contains(total_text, "Task Manager"));
+	CHECK(contains(total_text, "about 57% busy when everything runs") && !contains(total_text, NTJ_PROCESSOR_WINDOW));
 
 	// the first time the window opens there is one reading, so the late frames cannot be judged, and that is said
 	Model first = quiet_model();

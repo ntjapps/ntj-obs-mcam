@@ -24,6 +24,7 @@ obs_source_t *g_window = nullptr;
 int g_opened = 0;
 bool g_streaming = false;
 bool g_recording = false;
+obs_source_t *g_preview = nullptr;
 config_t *g_profile = nullptr;
 std::string g_profile_dir;
 std::vector<std::pair<obs_frontend_event_cb, void *>> g_events;
@@ -65,6 +66,18 @@ bool obs_frontend_recording_active(void)
 {
 	std::lock_guard<std::mutex> lk(g_mx);
 	return g_recording;
+}
+
+bool obs_frontend_preview_program_mode_active(void)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	return g_preview != nullptr;
+}
+
+obs_source_t *obs_frontend_get_current_preview_scene(void)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	return g_preview ? obs_source_get_ref(g_preview) : nullptr;
 }
 
 obs_output_t *obs_frontend_get_streaming_output(void)
@@ -120,6 +133,14 @@ void obs_frontend_reset_video(void)
 __attribute__((visibility("default"))) void fake_on_reset_video(void (*fn)(void))
 {
 	g_reset_video = fn;
+}
+
+// The scene in the preview of Studio Mode, or nullptr for no Studio Mode. The caller keeps the scene alive and fires the
+// event.
+__attribute__((visibility("default"))) void fake_set_preview(obs_source_t *scene)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	g_preview = scene;
 }
 
 // What OBS tells its plugins, on the calling thread. A callback may remove itself.

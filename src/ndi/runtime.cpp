@@ -150,39 +150,48 @@ void close_library(LibHandle h)
 	FreeLibrary(h);
 }
 
-#else // Linux
+#else // Linux and macOS
+
+// Always the full path, never one that depends on the current folder.
+Open open_file(const std::string &file, LibHandle *out)
+{
+	struct stat st;
+	if (stat(file.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+		return Open::NotFound;
+	void *h = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+	if (!h)
+		return Open::Failed;
+	*out = h;
+	return Open::Ok;
+}
 
 Open open_library(LibHandle *out)
 {
 	const char *env = std::getenv(kEnvName);
-	void *h = nullptr;
 	if (env && *env) {
 		std::string dir = env;
 		while (dir.size() > 1 && dir.back() == '/')
 			dir.pop_back();
 		if (dir[0] != '/')
-			return Open::NotFound; // never a path that depends on the current folder
-		const std::string file = dir + "/" + NDILIB_LIBRARY_NAME;
-		struct stat st;
-		if (stat(file.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
 			return Open::NotFound;
-		h = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
-		if (!h)
-			return Open::Failed;
-	} else {
-		h = dlopen(NDILIB_LIBRARY_NAME, RTLD_NOW | RTLD_LOCAL);
-		if (!h) {
-			// "libndi.so.6: cannot open shared object file: No such file or directory" is not installed;
-			// any other text is a library that is there but does not load.
-			const char *e = dlerror();
-			std::string text = e ? e : "";
-			bool missing = text.compare(0, std::strlen(NDILIB_LIBRARY_NAME) + 1, std::string(NDILIB_LIBRARY_NAME) + ":") == 0 &&
-				       text.find("No such file") != std::string::npos;
-			return missing ? Open::NotFound : Open::Failed;
-		}
+		return open_file(dir + "/" + NDILIB_LIBRARY_NAME, out);
 	}
-	*out = h;
-	return Open::Ok;
+#ifndef __APPLE__
+	// Where the system looks for libraries. macOS does not let a protected program such as OBS search by a bare name.
+	if (void *h = dlopen(NDILIB_LIBRARY_NAME, RTLD_NOW | RTLD_LOCAL)) {
+		*out = h;
+		return Open::Ok;
+	}
+	// "libndi.so.6: cannot open shared object file: No such file or directory" is not installed; any other text is a
+	// library that is there but does not load.
+	const char *e = dlerror();
+	const std::string text = e ? e : "";
+	if (text.compare(0, std::strlen(NDILIB_LIBRARY_NAME) + 1, std::string(NDILIB_LIBRARY_NAME) + ":") != 0 ||
+	    text.find("No such file") == std::string::npos)
+		return Open::Failed;
+#endif
+	// macOS: where NDI's installer puts it. Linux: copied there by hand, but `ldconfig` was not run.
+	return open_file(std::string("/usr/local/lib/") + NDILIB_LIBRARY_NAME, out);
 }
 
 void *find_symbol(LibHandle h, const char *name)
@@ -266,7 +275,12 @@ bool older_than(const Version &v, int major, int minor)
 
 std::string download_text()
 {
+#if defined(_WIN32) || defined(__APPLE__)
 	return std::string("Download: ") + kRuntimeUrl + ", then restart OBS.";
+#else
+	return std::string("On Linux it is part of the free NDI SDK for Linux; the README of this plugin says how to install it. "
+			   "Download: ") + kRuntimeUrl + ", then restart OBS.";
+#endif
 }
 
 std::string missing_text()
@@ -283,10 +297,12 @@ std::string cannot_load_text()
 {
 #ifdef _WIN32
 	return "The NDI Runtime is installed but OBS could not start it. Please install it again. " + download_text();
+#elif defined(__APPLE__)
+	return "The NDI Runtime is installed but OBS could not start it. Please install it again. " + download_text();
 #else
 	// Measured: the runtime does not load without the Avahi client library.
-	return "The NDI Runtime is installed but OBS could not start it. It needs the package libavahi-client3 (and the "
-	       "avahi-daemon service) on Linux; otherwise install the runtime again. " + download_text();
+	return "The NDI Runtime is installed but OBS could not start it. It needs the package libavahi-client3 and the "
+	       "avahi-daemon service; otherwise install the runtime again. " + download_text();
 #endif
 }
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ntj-obs-mcam VERSION 0.1.0 LANGUAGES CXX)
+project(ntj-obs-mcam VERSION 0.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,7 +9,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(NTJ_BUILD_PLUGIN "Build the OBS plugin (needs libobs)" ON)
 option(NTJ_BUILD_TESTS "Build the unit tests" ON)
 option(NTJ_BUILD_HEADLESS_TEST "Build the headless libobs test (Linux)" OFF)
-# For a cross build: the libobs headers and an import library for obs.dll, and the same for obs-frontend-api.dll.
+# For a cross build and for macOS: the libobs headers and an import library for obs.dll, and the same for obs-frontend-api.dll.
 set(NTJ_OBS_INCLUDE_DIR "" CACHE PATH "Directory with obs-module.h")
 set(NTJ_OBS_IMPORT_LIB "" CACHE FILEPATH "Import library for obs.dll")
 set(NTJ_FRONTEND_INCLUDE_DIR "" CACHE PATH "Directory with obs-frontend-api.h")
@@ -17,7 +17,8 @@ set(NTJ_FRONTEND_IMPORT_LIB "" CACHE FILEPATH "Import library for obs-frontend-a
 
 find_package(Threads REQUIRED)
 
-add_library(mcam_core STATIC src/decision.cpp src/http.cpp src/poller.cpp src/doctor_section.cpp)
+add_library(mcam_core STATIC src/decision.cpp src/http.cpp src/poller.cpp src/mdns.cpp src/discovery.cpp
+  src/doctor_section.cpp)
 target_include_directories(mcam_core PUBLIC src)
 target_compile_options(mcam_core PRIVATE -Wall -Wextra)
 if(NOT WIN32)
@@ -26,11 +27,16 @@ if(NOT WIN32)
 endif()
 target_link_libraries(mcam_core PUBLIC Threads::Threads doctor_core ndi_core)
 if(WIN32)
-  target_link_libraries(mcam_core PUBLIC ws2_32)
+  target_link_libraries(mcam_core PUBLIC ws2_32 iphlpapi)
 endif()
 
 # The doctor (src/doctor, see docs/doctor.md). It is copied unchanged into the other NTJ plugins.
 # doctor_core has no libobs calls and is unit tested on its own; doctor_obs is the part that talks to libobs.
+if(APPLE)
+  set(NTJ_DOCTOR_SYSINFO src/platform/doctor_sysinfo_mac.cpp)
+else()
+  set(NTJ_DOCTOR_SYSINFO src/doctor/sysinfo.cpp)
+endif()
 add_library(doctor_core STATIC
   src/doctor/json.cpp
   src/doctor/text.cpp
@@ -42,7 +48,7 @@ add_library(doctor_core STATIC
   src/doctor/measure_plan.cpp
   src/doctor/measure_store.cpp
   src/doctor/view.cpp
-  src/doctor/sysinfo.cpp)
+  ${NTJ_DOCTOR_SYSINFO})
 target_include_directories(doctor_core PUBLIC src)
 target_compile_options(doctor_core PRIVATE -Wall -Wextra)
 if(NOT WIN32)
@@ -105,6 +111,8 @@ if(NTJ_BUILD_TESTS OR NTJ_BUILD_HEADLESS_TEST)
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake_ndi${variant})
     if(WIN32)
       set_target_properties(fake_ndi${variant} PROPERTIES OUTPUT_NAME Processing.NDI.Lib.x64 PREFIX "")
+    elseif(APPLE)
+      set_target_properties(fake_ndi${variant} PROPERTIES OUTPUT_NAME ndi)
     else()
       set_target_properties(fake_ndi${variant} PROPERTIES OUTPUT_NAME ndi SOVERSION 6)
     endif()
@@ -119,6 +127,9 @@ if(NTJ_BUILD_TESTS)
   target_compile_options(ndi_runtime_test PRIVATE -Wall -Wextra)
   target_include_directories(ndi_runtime_test PRIVATE tests)
   target_link_libraries(ndi_runtime_test PRIVATE ndi_core)
+  # used when the test is started without arguments
+  target_compile_definitions(ndi_runtime_test PRIVATE
+    FAKE_NDI_DIR="$<TARGET_FILE_DIR:fake_ndi>" FAKE_NDI_V5_DIR="$<TARGET_FILE_DIR:fake_ndi_v5>")
   add_dependencies(ndi_runtime_test fake_ndi fake_ndi_v5)
   add_test(NAME ndi_runtime_test COMMAND ndi_runtime_test $<TARGET_FILE_DIR:fake_ndi> $<TARGET_FILE_DIR:fake_ndi_v5>)
 
@@ -129,10 +140,16 @@ if(NTJ_BUILD_TESTS)
     add_test(NAME ${name} COMMAND ${name})
   endforeach()
 
-  add_executable(unit_tests tests/unit_tests.cpp)
+  add_executable(unit_tests tests/unit_tests.cpp tests/discovery_tests.cpp)
   target_compile_options(unit_tests PRIVATE -Wall -Wextra)
   target_link_libraries(unit_tests PRIVATE mcam_core)
   add_test(NAME unit_tests COMMAND unit_tests)
+
+  # What each system does in its own way (src/platform); the same test is in the other NTJ plugins.
+  add_executable(platform_test tests/platform_test.cpp)
+  target_compile_options(platform_test PRIVATE -Wall -Wextra)
+  target_link_libraries(platform_test PRIVATE doctor_core)
+  add_test(NAME platform_test COMMAND platform_test)
 
   add_executable(doctor_unit_tests tests/doctor_unit_tests.cpp)
   target_compile_options(doctor_unit_tests PRIVATE -Wall -Wextra)
@@ -210,19 +227,31 @@ if(NTJ_BUILD_PLUGIN)
     target_compile_options(ntj-obs-mcam PRIVATE -fvisibility=hidden)
   endif()
 
-  # OBS 33 reads <name>/<name>.dll and <name>/data. It still accepts <name>/bin/64bit, the only layout
-  # that older versions know, but calls it a legacy location.
-  if(WIN32)
-    set(NTJ_BINARY_DIR ntj-obs-mcam)
+  # The licences ask that the two texts go with the program.
+  if(APPLE)
+    # A bundle, as OBS wants it: <name>.plugin/Contents/MacOS/<name>, without an ending. OBS's own libraries are found through
+    # the OBS app that loads it. packaging/macos/build.sh signs it and makes the package.
+    set_target_properties(ntj-obs-mcam PROPERTIES SUFFIX "" BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "")
+    set(NTJ_BUNDLE ntj-obs-mcam.plugin/Contents)
+    configure_file(packaging/macos/Info.plist.in ${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist @ONLY)
+    install(TARGETS ntj-obs-mcam LIBRARY DESTINATION ${NTJ_BUNDLE}/MacOS)
+    install(DIRECTORY data/ DESTINATION ${NTJ_BUNDLE}/Resources)
+    install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${NTJ_BUNDLE}/Resources)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist DESTINATION ${NTJ_BUNDLE})
   else()
-    set(NTJ_BINARY_DIR ntj-obs-mcam/bin/64bit)
+    # OBS 33 reads <name>/<name>.dll and <name>/data. It still accepts <name>/bin/64bit, the only layout
+    # that older versions know, but calls it a legacy location.
+    if(WIN32)
+      set(NTJ_BINARY_DIR ntj-obs-mcam)
+    else()
+      set(NTJ_BINARY_DIR ntj-obs-mcam/bin/64bit)
+    endif()
+    install(TARGETS ntj-obs-mcam
+      LIBRARY DESTINATION ${NTJ_BINARY_DIR}
+      RUNTIME DESTINATION ${NTJ_BINARY_DIR})
+    install(DIRECTORY data/ DESTINATION ntj-obs-mcam/data)
+    install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ntj-obs-mcam)
   endif()
-  install(TARGETS ntj-obs-mcam
-    LIBRARY DESTINATION ${NTJ_BINARY_DIR}
-    RUNTIME DESTINATION ${NTJ_BINARY_DIR})
-  install(DIRECTORY data/ DESTINATION ntj-obs-mcam/data)
-  # The licences ask that these texts go with the program.
-  install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ntj-obs-mcam)
 endif()
 
 if(NTJ_BUILD_HEADLESS_TEST)

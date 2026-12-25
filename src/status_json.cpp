@@ -72,12 +72,14 @@ ValidationResult parse_status_json(const std::string &body)
 	RawStatus raw;
 	raw.app = read_item(data, "app");
 	raw.api = read_item(data, "api");
+	raw.id = read_item(data, "id");
 	raw.name = read_item(data, "name");
 	raw.live = read_item(data, "live");
 	raw.protocol = read_item(data, "protocol");
 	raw.width = read_item(data, "width");
 	raw.height = read_item(data, "height");
 	raw.fps = read_item(data, "fps");
+	raw.codec = read_item(data, "codec");
 
 	raw.srt = read_item(data, "srt");
 	if (obs_data_t *srt = read_object(data, "srt")) {

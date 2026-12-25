@@ -17,6 +17,8 @@ OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("ntj-obs-mcam", "en-US")
 
 void register_mcam_source();
+void mcam_stop_discovery();
+void mcam_frontend_event(enum obs_frontend_event event);
 
 namespace mcam {
 
@@ -84,6 +86,7 @@ bool g_event_callback = false;
 // The cameras stop together and with one limit before OBS removes its sources one by one.
 void on_frontend_event(enum obs_frontend_event event, void *)
 {
+	mcam_frontend_event(event);
 	if (event == OBS_FRONTEND_EVENT_EXIT)
 		ntj::ndi::stop_all_cameras();
 }
@@ -98,7 +101,7 @@ MODULE_EXPORT const char *obs_module_name(void)
 MODULE_EXPORT const char *obs_module_description(void)
 {
 	return "Shows the phone camera of ntj-mcam with the protocol the phone uses (WebRTC, SRT or NDI), receives other NDI "
-	       "cameras, shows pictures with transparency from the network, and sends the picture of OBS over NDI.";
+	       "cameras, shows pictures with transparency from the network, and sends the picture of OBS over NDI and by WHIP.";
 }
 
 bool obs_module_load(void)
@@ -120,13 +123,16 @@ bool obs_module_load(void)
 	};
 	ntj::doctor::register_provider(doctor);
 
-	blog(LOG_INFO, "[ntj-obs-mcam] version %s (own NDI, no DistroAV needed) loaded", NTJ_OBS_MCAM_VERSION);
+	blog(LOG_INFO, "[ntj-obs-mcam] version %s loaded", NTJ_OBS_MCAM_VERSION);
 	return true;
 }
 
 MODULE_EXPORT void obs_module_post_load(void)
 {
 	ntj::doctor::post_load();
+	// Which protocols this OBS can show; NDI is this plugin's own. Some packages of OBS for Linux have no Browser Source.
+	blog(LOG_INFO, "[ntj-obs-mcam] Browser Source (for WebRTC): %s, Media Source (for SRT): %s",
+	     obs_get_source_output_flags("browser_source") ? "yes" : "no", obs_get_source_output_flags("ffmpeg_source") ? "yes" : "no");
 	// Every plugin has registered its sources by now, and OBS has not loaded the scenes yet.
 	ntj::ndi::take_over_distroav_sources();
 	ntj::ndi::output_post_load();
@@ -140,6 +146,7 @@ MODULE_EXPORT void obs_module_unload(void)
 	if (g_event_callback)
 		obs_frontend_remove_event_callback(on_frontend_event, nullptr);
 	g_event_callback = false;
+	mcam_stop_discovery();
 	ntj::doctor::unload();
 	ntj::ndi::shut_down_output();
 	ntj::whip::shut_down_output();
