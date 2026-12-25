@@ -87,8 +87,11 @@ def own_address():
 
 def announce(phone, ip):
     if sys.platform == "darwin":
-        return subprocess.Popen(["/usr/bin/dns-sd", "-R", phone.status["name"], "_ntj-mcam._tcp", "local", str(phone.port), "api=1",
-                                 "id=" + phone.status["id"]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        # As root, because macOS lets no other program of a build machine use the local network without a question of its own.
+        with open(OUT / "dns-sd.txt", "wb") as sink:
+            return subprocess.Popen(["/usr/bin/sudo", "-n", "/usr/bin/dns-sd", "-R", phone.status["name"], "_ntj-mcam._tcp", "local",
+                                     str(phone.port), "api=1", "id=" + phone.status["id"]],
+                                    stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     if hasattr(socket, "SO_REUSEPORT"):
@@ -148,21 +151,28 @@ def answer_macos():
         time.sleep(1)
 
 
+ASK = """
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 0))
+s.settimeout(3)
+s.sendto(bytes.fromhex(sys.argv[2]), (sys.argv[3], 5353))
+data, sender = s.recvfrom(9000)
+print(len(data), "bytes from", sender, data)
+"""
+
+
 def why_not_found():
-    """For the log of a run that failed: can this program find the phone, and what does macOS say?"""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind((own_address(), 0))
-        s.settimeout(3)
-        s.sendto(struct.pack(">6H", 0, 0, 1, 0, 0, 0) + fake_phone.dns_name(fake_phone.SERVICE) + struct.pack(">HH", 12, 0x8001), (GROUP, 5353))
-        try:
-            data, sender = s.recvfrom(9000)
-            print("     asked from here: %d bytes from %s:%d" % (len(data), *sender))
-        except OSError as error:
-            print("     asked from here: %s" % error)
-    if sys.platform == "darwin":
-        print(run_quiet("/usr/bin/osascript", "-e", 'tell application "System Events" to get {name, name of windows} of (every process whose (count of windows) > 0)'))
-        print("\n".join(run_quiet("/usr/bin/log", "show", "--last", "3m", "--style", "compact", "--predicate",
-                                  'eventMessage CONTAINS[c] "local network"').splitlines()[-25:]))
+    """For the log of a run that failed: who does find the phone, and what does the system say?"""
+    question = struct.pack(">6H", 0, 0, 1, 0, 0, 0) + fake_phone.dns_name(fake_phone.SERVICE) + struct.pack(">HH", 12, 0x8001)
+    ask = [sys.executable, "-I", "-c", ASK, own_address(), question.hex(), GROUP]
+    if sys.platform != "darwin":
+        print("     asked in the same way: " + run_quiet(*ask))
+        return
+    print("     asked in the same way, as root: " + run_quiet("/usr/bin/sudo", "-n", *ask))
+    print("     dns-sd says: " + (OUT / "dns-sd.txt").read_text(encoding="utf-8", errors="replace"))
+    print("     dns-sd finds: " + run_quiet("/usr/bin/sudo", "-n", "/usr/bin/perl", "-e", "alarm 4; exec @ARGV", "/usr/bin/dns-sd", "-B", "_ntj-mcam._tcp"))
+    print(run_quiet("/sbin/ifconfig"))
 
 
 def obs_log():
@@ -242,6 +252,6 @@ def main(check, first_protocol):
             print("     Browser Source: %s, Media Source: %s" % line.groups())
             check(phones, *(x == "yes" for x in line.groups()))
     finally:
-        if service:
-            service.terminate()
+        if service:  # sudo hands the signal on to its program
+            run_quiet("/usr/bin/sudo", "-n", "/bin/kill", str(service.pid))
     return 1 if failed else 0
