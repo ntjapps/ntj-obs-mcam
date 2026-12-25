@@ -5,13 +5,12 @@ There are two sources "NTJ MCam Phone" in the scene:
   "Typed"  has the address of the first phone, which can change its protocol. Its web page is a real WebRTC
            connection, but inside the page: it shows that the Browser Source of this OBS can do WebRTC, not that a phone gets through.
   "Found"  has only the id of the second phone, as after a start on another network. The plugin has to find it with mDNS, on the
-           real port 5353. On macOS the system's own mDNS service announces it, elsewhere this program does. macOS 15 also asks
+           real port 5353, where announce.py answers for that phone. macOS 15 also asks
            whether OBS may use the local network: this program chooses "Allow" there, as the README tells the user to do.
 What OBS has no source for must be said, not tried. There is no NDI on the machines that run this, so the plugin has to say that.
 
 Written for a build machine: it writes a scene into the settings of OBS.
 """
-import importlib.util
 import json
 import os
 import re
@@ -25,14 +24,14 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("fake_phone", HERE.parent / "fake_phone.py")
-fake_phone = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fake_phone)
+sys.path.insert(0, str(HERE))
+import announce  # noqa: E402
+
+fake_phone = announce.fake_phone
 
 CONFIG, LOGS, OUT = (Path(os.environ["NTJ_TRY_" + x]) for x in ("CONFIG", "LOGS", "OUT"))
 PORT = 18080
 SRT_PORT = 19999
-GROUP = "224.0.0.251"
 OLD_LOGS = set(LOGS.glob("*.txt")) if LOGS.is_dir() else set()
 
 PAGE = b"""<!doctype html><meta charset="utf-8"><title>phone</title><body style="margin:0;background:#204060">
@@ -85,32 +84,15 @@ def own_address():
         return s.getsockname()[0]
 
 
-def announce(phone, ip):
-    if sys.platform == "darwin":
-        # As root, because macOS lets no other program of a build machine use the local network without a question of its own.
-        with open(OUT / "dns-sd.txt", "wb") as sink:
-            return subprocess.Popen(["/usr/bin/sudo", "-n", "/usr/bin/dns-sd", "-R", phone.status["name"], "_ntj-mcam._tcp", "local",
-                                     str(phone.port), "api=1", "id=" + phone.status["id"]],
-                                    stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT)
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    if hasattr(socket, "SO_REUSEPORT"):
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    s.bind(("" if sys.platform == "win32" else GROUP, 5353))
-    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(GROUP) + socket.inet_aton(ip))
-    question = fake_phone.dns_name(fake_phone.SERVICE) + struct.pack(">HH", 12, 0x8001)
-
-    def answer():
-        while True:
-            try:
-                data, asker = s.recvfrom(9000)
-                if data[12:] == question:
-                    s.sendto(fake_phone.announcement(phone, ip=ip), asker)
-            except OSError:  # Windows reports here that an asker has gone
-                time.sleep(0.01)
-
-    threading.Thread(target=answer, daemon=True).start()
-    return None
+def start_answering(number, phone, ip):
+    if sys.platform != "darwin":
+        threading.Thread(target=announce.answer, args=(phone, ip), daemon=True).start()
+        return None
+    service = subprocess.Popen(["/usr/bin/sudo", "-n", sys.executable, "-I", "-B", str(HERE / "announce.py"), ip, str(number),
+                                str(phone.port), phone.status["name"]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    if service.stdout.readline().strip() != b"answering":
+        print("the stand-in phone cannot answer the search")
+    return service
 
 
 ALLOW = """
@@ -165,13 +147,11 @@ print(len(data), "bytes from", sender, data)
 def why_not_found():
     """For the log of a run that failed: who does find the phone, and what does the system say?"""
     question = struct.pack(">6H", 0, 0, 1, 0, 0, 0) + fake_phone.dns_name(fake_phone.SERVICE) + struct.pack(">HH", 12, 0x8001)
-    ask = [sys.executable, "-I", "-c", ASK, own_address(), question.hex(), GROUP]
+    ask = [sys.executable, "-I", "-c", ASK, own_address(), question.hex(), announce.GROUP]
     if sys.platform != "darwin":
         print("     asked in the same way: " + run_quiet(*ask))
         return
     print("     asked in the same way, as root: " + run_quiet("/usr/bin/sudo", "-n", *ask))
-    print("     dns-sd says: " + (OUT / "dns-sd.txt").read_text(encoding="utf-8", errors="replace"))
-    print("     dns-sd finds: " + run_quiet("/usr/bin/sudo", "-n", "/usr/bin/perl", "-e", "alarm 4; exec @ARGV", "/usr/bin/dns-sd", "-B", "_ntj-mcam._tcp"))
     print(run_quiet("/sbin/ifconfig"))
 
 
@@ -240,7 +220,7 @@ def main(check, first_protocol):
         server.daemon_threads = True
         server.phone = phone
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    service = announce(phones[1], own_address())
+    service = start_answering(1, phones[1], own_address())
     write_scene(phones[1])
     print("ready", flush=True)
     if sys.platform == "darwin":
