@@ -17,7 +17,7 @@ OBS Studio plugin (C++17, libobs) that shows the phone of the app Bildfunk (once
 - `packaging/` and `src/platform/` (Linux and macOS packages, what differs between the systems) are the same in all NTJ plugins, except `packaging/plugin.env`; change them together. Packages for Linux are built on Ubuntu 26.04, those for macOS on GitHub's `macos-15`. There is no Apple developer certificate: ad-hoc signing only, and the README says what users must do.
 - `src/doctor/` and `docs/doctor.md` (the NTJ Doctor) are at home here and copied unchanged into ntj-obs-vertical and ntj-obs-capture: raise `kVersion` with every change and copy it there. This plugin's own section is `src/doctor_section.*`.
 - `tests/obs-try/` plays the phones while `packaging/try_in_obs.py` has the real OBS running. It needs no NDI and no phone. An exit code of OBS is only forgiven where OBS fails without the plugin too, with the reason in the program.
-- Full builds run on a GitHub runner, not on the developer PC (owner rule): push a work branch, start `release.yml` on it by hand (it builds and tries the plugin for Windows, Linux and macOS) and merge into `dev` only when it is green. Locally only short, scoped tests in capped containers.
+- Never use GitHub Actions for tests or build checks (owner rule 2026-12-26, replaces "merge only when `release.yml` is green"). Before a merge into `dev`, run short, scoped tests locally in capped containers, and say in the pull request what was not checked (Windows, macOS, the real OBS). `release.yml` only makes release files.
 
 ## Git
 
