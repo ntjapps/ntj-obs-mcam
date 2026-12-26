@@ -74,6 +74,28 @@ if(WIN32)
   target_link_libraries(ndi_core PUBLIC advapi32)
 endif()
 
+# "Send program by WHIP" (src/whip). whip_core has no libobs calls and is unit tested on its own.
+add_library(whip_core STATIC src/whip/logic.cpp)
+target_include_directories(whip_core PUBLIC src)
+target_compile_options(whip_core PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+  target_compile_options(whip_core PRIVATE -fvisibility=hidden)
+endif()
+target_link_libraries(whip_core PUBLIC doctor_core)
+
+# "NTJ Network Picture (transparent)" (src/netpicture). net_picture_core has no libobs calls and is unit tested on its own.
+add_library(net_picture_core STATIC
+  src/netpicture/client.cpp
+  src/netpicture/connection.cpp
+  src/netpicture/png.cpp
+  src/netpicture/protocol.cpp)
+target_include_directories(net_picture_core PUBLIC src)
+target_compile_options(net_picture_core PRIVATE -Wall -Wextra)
+if(NOT WIN32)
+  target_compile_options(net_picture_core PRIVATE -fvisibility=hidden)
+endif()
+target_link_libraries(net_picture_core PUBLIC mcam_core doctor_core)
+
 if(NTJ_BUILD_TESTS OR NTJ_BUILD_HEADLESS_TEST)
   # A stand-in for NDI's own library, with the file name of the real one. fake_ndi_v5 plays a runtime that is too old.
   foreach(variant "" "_v5")
@@ -133,6 +155,27 @@ if(NTJ_BUILD_TESTS)
   target_compile_options(doctor_unit_tests PRIVATE -Wall -Wextra)
   target_link_libraries(doctor_unit_tests PRIVATE doctor_core)
   add_test(NAME doctor_unit_tests COMMAND doctor_unit_tests)
+
+  add_executable(whip_logic_test tests/whip_logic_test.cpp)
+  target_compile_options(whip_logic_test PRIVATE -Wall -Wextra)
+  target_link_libraries(whip_logic_test PRIVATE whip_core mcam_core)
+  add_test(NAME whip_logic_test COMMAND whip_logic_test)
+
+  add_executable(net_picture_test tests/net_picture_test.cpp)
+  target_compile_options(net_picture_test PRIVATE -Wall -Wextra)
+  target_link_libraries(net_picture_test PRIVATE net_picture_core)
+  # Compressed pictures, made by Python's zlib; used when the test is started without arguments.
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    set(NTJ_PNG_CASES ${CMAKE_CURRENT_BINARY_DIR}/png-cases.bin)
+    add_custom_command(OUTPUT ${NTJ_PNG_CASES}
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/make_png_cases.py ${NTJ_PNG_CASES}
+      DEPENDS tests/make_png_cases.py VERBATIM)
+    add_custom_target(net_picture_cases DEPENDS ${NTJ_PNG_CASES})
+    add_dependencies(net_picture_test net_picture_cases)
+    target_compile_definitions(net_picture_test PRIVATE NET_PICTURE_CASES="${NTJ_PNG_CASES}")
+  endif()
+  add_test(NAME net_picture_test COMMAND net_picture_test)
 endif()
 
 if(NTJ_BUILD_PLUGIN OR NTJ_BUILD_HEADLESS_TEST)
@@ -179,11 +222,13 @@ if(NTJ_BUILD_PLUGIN)
     src/phone_client.cpp
     src/status_json.cpp
     src/ndi/camera.cpp
-    src/ndi/output.cpp)
+    src/ndi/output.cpp
+    src/netpicture/source.cpp
+    src/whip/output.cpp)
   set_target_properties(ntj-obs-mcam PROPERTIES PREFIX "")
   target_include_directories(ntj-obs-mcam PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_compile_options(ntj-obs-mcam PRIVATE -Wall -Wextra)
-  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs ndi_core obs_for_plugin)
+  target_link_libraries(ntj-obs-mcam PRIVATE mcam_core doctor_obs ndi_core whip_core net_picture_core obs_for_plugin)
 
   if(WIN32)
     target_link_options(ntj-obs-mcam PRIVATE
@@ -250,6 +295,17 @@ if(NTJ_BUILD_HEADLESS_TEST)
   endforeach()
   target_sources(ndi_camera_test PRIVATE src/ndi/camera.cpp) # the test plays the output
   target_sources(ndi_output_test PRIVATE src/ndi/output.cpp)
+
+  # "Send program by WHIP" in a real libobs, against tests/fake_whip.py, with a stand-in for OBS's WHIP output or the real one.
+  add_executable(whip_output_test tests/whip_output_test.cpp src/whip/output.cpp)
+  target_compile_options(whip_output_test PRIVATE -Wall -Wextra)
+  target_include_directories(whip_output_test PRIVATE $<TARGET_PROPERTY:OBS::obs-frontend-api,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_link_libraries(whip_output_test PRIVATE mcam_core whip_core obs_core fake_frontend ${X11_LIBRARY})
+
+  # The network picture: the built plugin in a real libobs, against a sender written for the test.
+  add_executable(net_picture_headless_test tests/net_picture_headless_test.cpp)
+  target_compile_options(net_picture_headless_test PRIVATE -Wall -Wextra)
+  target_link_libraries(net_picture_headless_test PRIVATE net_picture_core obs_core fake_frontend ${X11_LIBRARY})
 
   add_executable(doctor_headless_test tests/doctor_headless_test.cpp)
   target_compile_options(doctor_headless_test PRIVATE -Wall -Wextra)

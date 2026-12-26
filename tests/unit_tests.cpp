@@ -1551,10 +1551,46 @@ static void test_doctor_section()
 	CHECK(json.find("192.") == std::string::npos && json.find("host") == std::string::npos);
 }
 
+static void test_doctor_pictures()
+{
+	// Words that stand still or change now and then cost next to nothing, and are not counted.
+	DoctorPicture p;
+	p.connected = true;
+	p.width = 1920;
+	p.height = 1080;
+	p.pixels_per_second = 1920 * 1080;
+	p.kbps = 2500;
+	const auto with = [](const std::vector<DoctorPicture> &all) { return build_doctor_section({}, "0.1.0", DoctorNdi(), DoctorWhip(), all); };
+	CHECK(with({p, p, p}).workloads.empty() && with({p}).network_down_kbps == 0 && with({p}).notes.empty());
+
+	// Moving pictures: with what went on, in whole pictures.
+	p.pixels_per_second = 1920.0 * 1080 * 10;
+	p.kbps = 30000;
+	const ntj::doctor::Section s = with({p});
+	CHECK_EQ(s.workloads.size(), static_cast<size_t>(1));
+	CHECK(s.workloads[0].kind == ntj::doctor::Kind::Receive && s.workloads[0].fps == 10 && !s.workloads[0].active);
+	CHECK(s.network_down_kbps == 30000);
+	CHECK(has(all_notes(s), "up to 30 Mbps so far"));
+	CHECK(with({p, p}).network_down_kbps == 60000);
+	// It comes on top of a phone.
+	CHECK(build_doctor_section({phone_for_doctor(Protocol::Srt, 1920, 1080, 30)}, "0.1.0", DoctorNdi(), DoctorWhip(), {p}).network_down_kbps == 40000);
+
+	// Many small changes that hardly take any network.
+	p.kbps = 100;
+	CHECK(has(all_notes(with({p})), "took less than 1 Mbps so far"));
+
+	p.connected = false;
+	CHECK(with({p}).workloads.empty());
+	p.connected = true;
+	p.width = 0; // it never told its size
+	CHECK(with({p}).workloads.empty());
+}
+
 int main()
 {
 	test_fps_of_the_phone();
 	test_doctor_section();
+	test_doctor_pictures();
 	test_address();
 	test_validation();
 	test_phone_name();

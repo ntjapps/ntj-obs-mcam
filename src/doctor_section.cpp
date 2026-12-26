@@ -123,8 +123,73 @@ static void add_ndi(ntj::doctor::Section &s, const DoctorNdi &ndi, bool phones_u
 	}
 }
 
+static void add_whip(ntj::doctor::Section &s, const DoctorWhip &whip)
+{
+	using namespace ntj::doctor;
+	if (!whip.on || whip.width <= 0 || whip.height <= 0)
+		return;
+	const Encoder encoder = whip.on_card ? whip.encoder : Encoder::X264;
+	if (encoder != Encoder::None) {
+		Workload w;
+		w.kind = Kind::Encode;
+		w.label = "Program by WHIP";
+		w.width = whip.width;
+		w.height = whip.height;
+		w.fps = whip.fps;
+		w.encoder = encoder;
+		w.preset = encoder == Encoder::X264        ? "veryfast"
+			   : encoder == Encoder::Nvenc     ? "p4"
+			   : encoder == Encoder::QuickSync ? "TU4"
+							   : "balanced";
+		w.rate_control = "cbr";
+		w.bitrate_kbps = whip.mbps * 1000;
+		w.bframes = 0;
+		w.profile = "high";
+		w.no_fallback = true; // it never goes over to x264 by itself
+		w.active = whip.sending;
+		s.workloads.push_back(w);
+	} else if (whip.sending) {
+		// The contract has no name for VideoToolbox and VAAPI, and an encoder without a name counts as x264.
+		s.notes.push_back({Level::Advice, "Send program by WHIP is sending, with an encoder that the doctor does not know. Its share is "
+						  "not in the figures. Turn it off before you measure this PC."});
+	}
+	s.notes.push_back({Level::Advice, "Send program by WHIP needs an encoder of its own and about " + std::to_string(whip.mbps) +
+						  " Mbps in your local network, so use a network cable. It does not use the internet "
+						  "upload when the server is in the same network."});
+}
+
+// Words cost something only while they change, so a picture counts with what it took without letting up, and only when
+// that can load this PC or its network: more than a twentieth of what a 1080p30 camera takes to decode, or more than 5 Mbps.
+static void add_pictures(ntj::doctor::Section &s, const std::vector<DoctorPicture> &pictures)
+{
+	using namespace ntj::doctor;
+	double kbps = 0;
+	for (const DoctorPicture &p : pictures) {
+		if (!p.connected || p.width <= 0 || p.height <= 0 ||
+		    (p.pixels_per_second < 1920.0 * 1080.0 * 30 / 20 && p.kbps < 5000))
+			continue;
+		Workload w;
+		w.kind = Kind::Receive;
+		w.label = "Network picture, when most of it moves";
+		w.width = p.width;
+		w.height = p.height;
+		w.fps = std::max(0.1, p.pixels_per_second / p.width / p.height); // as if whole pictures had come
+		w.bitrate_kbps = p.kbps;
+		// Not running: it is a peak, and the doctor may measure this PC while it is connected.
+		w.active = false;
+		s.workloads.push_back(w);
+		kbps += p.kbps;
+	}
+	if (kbps <= 0)
+		return;
+	s.network_down_kbps = s.network_down_kbps.value_or(0) + kbps;
+	s.notes.push_back({Level::Advice, "Network pictures that moved all the time took " +
+						  (kbps < 500 ? "less than 1 Mbps" : "up to " + mbps(kbps)) +
+						  " so far. They are made for words and still pictures; send moving pictures over NDI."});
+}
+
 ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones, const std::string &plugin_version,
-					  const DoctorNdi &ndi)
+					  const DoctorNdi &ndi, const DoctorWhip &whip, const std::vector<DoctorPicture> &pictures)
 {
 	using namespace ntj::doctor;
 	Section s;
@@ -224,6 +289,8 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 						  "is about a tenth of that."});
 	}
 	add_ndi(s, ndi, any_ndi);
+	add_whip(s, whip);
+	add_pictures(s, pictures);
 	if (down_kbps > kGigabitPlanKbps)
 		s.notes.push_back({Level::Warning, "The phones send about " + mbps(down_kbps) + " together. Plan with at most about " +
 							   mbps(kGigabitPlanKbps) +

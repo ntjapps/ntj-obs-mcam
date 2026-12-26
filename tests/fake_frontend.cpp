@@ -29,6 +29,7 @@ config_t *g_profile = nullptr;
 std::string g_profile_dir;
 std::vector<std::pair<obs_frontend_event_cb, void *>> g_events;
 std::vector<std::pair<obs_frontend_save_cb, void *>> g_saves;
+void (*g_reset_video)(void) = nullptr;
 } // namespace
 
 extern "C" {
@@ -120,7 +121,19 @@ void obs_frontend_remove_save_callback(obs_frontend_save_cb cb, void *data)
 	g_saves.erase(std::remove(g_saves.begin(), g_saves.end(), std::make_pair(cb, data)), g_saves.end());
 }
 
+void obs_frontend_reset_video(void)
+{
+	if (g_reset_video)
+		g_reset_video();
+}
+
 // ---- what a test calls
+
+// What OBS does when a plugin asks it to set up its video from the profile.
+__attribute__((visibility("default"))) void fake_on_reset_video(void (*fn)(void))
+{
+	g_reset_video = fn;
+}
 
 // The scene in the preview of Studio Mode, or nullptr for no Studio Mode. The caller keeps the scene alive and fires the
 // event.

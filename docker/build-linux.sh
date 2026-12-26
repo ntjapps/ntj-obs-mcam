@@ -24,12 +24,26 @@ timeout 120 "$work/build/doctor_unit_tests"
 timeout 120 "$work/build/platform_test"
 timeout 120 "$work/build/ndi_clock_test"
 timeout 120 "$work/build/ndi_output_logic_test"
+timeout 120 "$work/build/whip_logic_test"
+python3 -I /src/tests/make_png_cases.py "$work/png-cases.bin"
+timeout 120 "$work/build/net_picture_test" "$work/png-cases.bin"
 timeout 120 "$work/build/ndi_runtime_test" "$work/build/fake_ndi" "$work/build/fake_ndi_v5"
 
 echo "== NDI camera and NDI output in a real libobs, on a stand-in NDI library"
 timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_camera_test" fake "$work/build/fake_ndi"
 timeout 120 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_camera_test" fake "$work/build/fake_ndi" distroav-first
 timeout 420 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/ndi_output_test" "$work/build/fake_ndi"
+
+echo "== Send program by WHIP in a real libobs, against a fake WHIP server, while OBS records"
+python3 -I /src/tests/fake_whip.py --port 18090 &
+whip_pid=$!
+trap 'kill $whip_pid 2>/dev/null || true' EXIT
+sleep 1
+timeout 400 xvfb-run -a -s "-screen 0 1280x720x24" "$work/build/whip_output_test" 18090 \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-x264.so /usr/share/obs/obs-plugins/obs-x264 \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so /usr/share/obs/obs-plugins/obs-ffmpeg \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux
+kill $whip_pid
 
 echo "== integration test against the fake phone, in a real libobs"
 port=18080
@@ -51,6 +65,14 @@ timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
   "$port" \
   /usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so \
   /usr/share/obs/obs-plugins/obs-ffmpeg
+
+echo "== network picture with transparency in a real libobs, against a sender written for the test"
+timeout 240 xvfb-run -a -s "-screen 0 1280x720x24" \
+  "$work/build/net_picture_headless_test" \
+  /out/linux/ntj-obs-mcam/bin/64bit/ntj-obs-mcam.so \
+  /out/linux/ntj-obs-mcam/data \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-filters.so /usr/share/obs/obs-plugins/obs-filters \
+  /usr/lib/x86_64-linux-gnu/obs-plugins/obs-transitions.so /usr/share/obs/obs-plugins/obs-transitions
 
 # The doctor: the plugin and a second copy of the doctor module (the test's, playing NTJ Vertical) in a real libobs,
 # with a stand-in for OBS's window. Once with the same version in both, once with the test's copy newer.
