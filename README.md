@@ -209,7 +209,7 @@ For somebody who looks after many PCs: `/S` after the installer's name installs 
 2. In OBS, add a source: **"Bildfunk Phone"**.
 3. Choose the phone in the list **"Phone"**. It shows the name and the address, for example `Cam 1 (192.168.1.24)`. The list fills itself, usually within a second or two. If the phone is missing, press **"Search again"**. If it still does not come, [type the address](#type-the-address-by-hand).
 4. Leave the **SRT port on this PC (for SRT only)** at 9999. WebRTC and NDI do not use it.
-5. On the phone, pick the protocol and press "Go live". With NDI, the app sends full NDI unless you turn "Full NDI" off in it. Full NDI needs a lot of network, see [Network](#network).
+5. On the phone, pick the protocol and press "Go live". With NDI, the app sends full NDI. It needs a lot of network, see [Network](#network).
 6. Press **"Refresh status"** and read the status line. It should say something like "Cam 1: SRT, 1280 x 720, 120 ms", "Cam 1: WebRTC, 1280 x 720" or "Cam 1: NDI, 1280 x 720". The 120 ms is the SRT delay that is set on the phone. Behind it is the [codec](#the-codec-h265-or-h264) that the phone uses, when the phone says it.
 
 You can change the protocol on the phone while it is live. The old picture stays until the new one is there, for at most 5 seconds. From SRT to SRT, for example after a change of the delay, there is a short gap.
@@ -528,7 +528,7 @@ This stays in your local network and does not use your internet upload.
 
 Send program by WHIP takes the bit rate that you set, 10 Mbps unless you change it, and a little more for packing. When the server is in the same network, this does not use your internet upload either.
 
-Receiving a phone over NDI: the app sends full NDI unless you turn "Full NDI" off in it. The doctor counts an NDI phone that names no codec with the figures of the table above (measured when sending from OBS, not with a phone), for example 113 Mbps at 1080p and 30 pictures per second. A phone that names its codec sends compressed NDI ("Full NDI" off) and is counted like WebRTC and SRT below: about 10 Mbps at 1080p and 30 pictures per second. An older version of the app does not name its codec, so with "Full NDI" off it needs only about a tenth of what the doctor shows. Full NDI needs a gigabit cable and is too much for most Wi-Fi. Plan with at most about 700 Mbps on a gigabit port for all phones together.
+Receiving a phone over NDI: the app sends full NDI. The doctor counts an NDI phone that names no codec with the figures of the table above (measured when sending from OBS, not with a phone), for example 113 Mbps at 1080p and 30 pictures per second. Versions of the app before 0.1.5 could also send compressed NDI ("Full NDI" off). A phone that names its codec does that and is counted like WebRTC and SRT below: about 10 Mbps at 1080p and 30 pictures per second. The oldest versions do not name their codec, so with "Full NDI" off they need only about a tenth of what the doctor shows. Full NDI needs a gigabit cable and is too much for most Wi-Fi. Plan with at most about 700 Mbps on a gigabit port for all phones together.
 
 Receiving a phone over WebRTC or SRT, as rough figures that the doctor uses (not measured): about 3 Mbps below 720p, 6 Mbps at 720p and 10 Mbps at 1080p, 1.5 times that above 35 pictures per second, and at most 20 Mbps.
 
@@ -579,7 +579,7 @@ First look at the text in the source's properties (press "Refresh status" for a 
 | "Media Source is not available" | This OBS has no Media Source. Choose WebRTC or NDI on the phone. |
 | "NDI is not available" or "NDI needs the free NDI 6 Runtime. ..." | Install the [NDI 6 Runtime](#2-install-the-ndi-6-runtime-only-for-ndi) and restart OBS, or choose WebRTC or SRT on the phone. |
 | "... No picture comes. Allow OBS in ... and use the same network for the phone and this computer, or choose WebRTC or SRT on the phone." | Do what it says; the text names the place for your system. The phone answers, but its NDI picture is blocked. |
-| "... The picture has stopped: ... Look at the phone, its NDI may have reached its time limit." | The phone's compressed NDI stops after 5 minutes. This is a limit of the phone app, and pressing "Go live" again does not help. Close the app completely and open it again, or use SRT or WebRTC. |
+| "... The picture has stopped: ... Look at the phone and its network cable. ..." | Check that the app is open on the screen, and that the cable, switch and ports are gigabit all the way; then press "Stop" and "Go live". In versions of the app before 0.1.5 compressed NDI stops after 5 minutes, and "Go live" does not help: update the app, or close it completely and open it again. SRT and WebRTC have no such limit. |
 | "OBS already has something called ... Give the phone another name in the Bildfunk app." | Two things in OBS cannot have the same name. Rename one of them. |
 
 | What you see | What to do |
@@ -732,7 +732,7 @@ After every failure it tries again by itself, first after half a second, then le
 - A name typed as the address is turned into an IPv4 address only.
 - One missed answer does not blank the picture. The phone counts as gone after 5 seconds without a good answer.
 - **OBS can end with an error after a phone on SRT that was not sending.** On Linux, OBS itself breaks off at its very end when one of its Media Sources has waited for an SRT sender and got none. It happens without this plugin too (seen with OBS 32.1.0 and 33.0.3), and only after OBS has saved everything and written the last line of its log. In the same trial on Windows OBS ended well, and on macOS there was no crash report.
-- The phone's compressed NDI stops 5 minutes after the app first sent NDI, until the app is closed completely and opened again. The phone still tells OBS that it is live, but the status line says that the picture has stopped.
+- In versions of the phone app before 0.1.5, compressed NDI stops 5 minutes after the app first sent NDI, until the app is closed completely and opened again. The phone still tells OBS that it is live, but the status line says that the picture has stopped.
 
 **NDI cameras**
 

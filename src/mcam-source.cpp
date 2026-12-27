@@ -504,7 +504,9 @@ std::string ndi_problem(McamSource *s, const mcam::Decision &d, int64_t now)
 	if (now - s->ndi_dark_since_ms < kNdiDarkMs)
 		return std::string();
 	if (st.received > 0)
-		return ". The picture has stopped: " + st.text + " Look at the phone, its NDI may have reached its time limit.";
+		return ". The picture has stopped: " + st.text +
+		       " Look at the phone and its network cable. Before version 0.1.5 of the app, compressed NDI stops after "
+		       "5 minutes: update the app, or close it completely and open it again.";
 	return std::string(". No picture comes. ") + kAllowNetwork +
 	       " and use the same network for the phone and this computer, or choose WebRTC or SRT on the phone.";
 }

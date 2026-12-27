@@ -1450,7 +1450,7 @@ static void test_doctor_section()
 	CHECK(!has(all_notes(s), "Full NDI"));
 	CHECK(s.notes.size() == 1 && s.notes[0].level == ntj::doctor::Level::Ok);
 
-	// NDI counts as full NDI, the app's default
+	// NDI counts as full NDI
 	DoctorPhone ndi = phone_for_doctor(Protocol::Ndi, 1920, 1080, 30, false);
 	s = build_doctor_section({ndi}, "0.1.2");
 	CHECK_STR(s.state, "1 phone reached, 0 live.");
@@ -1458,8 +1458,8 @@ static void test_doctor_section()
 	CHECK(s.network_down_kbps == 113000);
 	CHECK_EQ(s.workloads[0].bitrate_kbps, 113000);
 	CHECK(s.notes.size() == 1 && s.notes[0].level == ntj::doctor::Level::Advice);
-	CHECK(has(all_notes(s), "counted as full NDI, the app's default: it needs a gigabit cable and is too much for most Wi-Fi."));
-	CHECK(has(all_notes(s), "With \"Full NDI\" turned off in the app it is about a tenth of that."));
+	CHECK(has(all_notes(s), "counted as full NDI: it needs a gigabit cable and is too much for most Wi-Fi."));
+	CHECK(has(all_notes(s), "An app older than version 0.1.5 with \"Full NDI\" turned off needs about a tenth of that."));
 	CHECK(!has(all_notes(s), "WebRTC and SRT"));
 
 	// an unknown frame rate is assumed and said; 60 frames per second gets advice
