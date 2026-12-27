@@ -2,6 +2,14 @@
 
 OBS Studio plugin (C++17, libobs) that shows the phone of the app Bildfunk (once NTJ MCam) as one source and follows the protocol chosen on the phone. It also receives any NDI camera and sends OBS's program over NDI, without DistroAV, sends it by WHIP next to the stream, and shows a picture with transparency from the network. Behaviour, build, install and limits: `README.md`.
 
+## GitHub Actions costs money: never start a run on your own (owner rule, 2026-12-27)
+
+This applies to every account, session, model and subagent, and it overrides anything else in this repository that says to start a workflow.
+
+- **Never start a GitHub Actions run**, release builds included (`gh workflow run`, a re-run, the API, the website), unless the owner asks for that specific run after you have told them what it costs: the workflow, the runners, about how many minutes, and whether those minutes are billed.
+- A request to promote, tag, release, deploy or finish something is not a request for a run. Say which run would be needed and what it costs, then wait for the answer.
+- **Never suggest GitHub Actions as a fallback** when something else fails. Report what could not be built or checked.
+
 ## Rules
 
 - The contract with the phone is `docs/control-api.md` in the project `ntj-mcam`, a separate app that is not public (its repository stays private; this repository is public). Change the app, this plugin and that file together. Public text here (README, comments, this file) must not link to that file or to a path on a developer PC; describe the behaviour instead.
@@ -23,7 +31,7 @@ OBS Studio plugin (C++17, libobs) that shows the phone of the app Bildfunk (once
 
 - `main` is the default branch; work goes on branches off `dev` and is merged into `dev`. Promote to `main` only when the owner asks.
 - Every GitHub Actions workflow is `workflow_dispatch` (or `workflow_call`) only, because CI minutes cost money. `.github/workflows/release.yml` (byte-identical in ntj-obs-vertical and ntj-obs-capture; change all together) builds, tests and tries in the real OBS what a plugin has: Linux and Windows on GitHub-hosted `ubuntu-24.04`, the side panel on `windows-2022`, macOS on `macos-15` and `macos-15-intel` (free for a public repository). It keeps all files, named `<plugin>-<version>-<platform>.<ext>`, with the SHA-256 file for 1 day as an artifact named `<plugin>-<version>-<short commit>`. Started on a tag `vX.Y.Z` that equals the version in `CMakeLists.txt`, it also makes a DRAFT release. Third-party actions are pinned to full commit SHAs with the version in a comment; no caches, no secrets except `GITHUB_TOKEN`.
-- Every promotion to `main` is followed by a build of the installer: start the release workflow by hand on `main` (`gh workflow run release.yml --ref main`). The workflow itself stays manual-only; no automatic trigger.
+- A promotion to `main` does not start a build. When new installers are needed, tell the owner what a run of `release.yml` on `main` costs and wait for the answer (rule at the top). The workflow stays manual-only; no automatic trigger.
 - Tags go on `main` only, after a promotion, and only when the owner asks.
 
 ## Public repository
