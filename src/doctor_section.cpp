@@ -24,8 +24,8 @@ std::string mbps(double kbps)
 	return std::to_string(static_cast<int>(kbps / 1000.0 + 0.5)) + " Mbps";
 }
 
-// Only compressed NDI has a codec. Older phones name none, so without one NDI is taken for full NDI, the app's default
-// and the higher figure.
+// Only compressed NDI has a codec, and only versions of the app before 0.1.5 send it. The oldest ones name none, so
+// without a codec NDI is taken for full NDI, which is all that newer ones send, and the higher figure.
 bool full_ndi(const DoctorPhone &p)
 {
 	return p.protocol == Protocol::Ndi && p.codec == Codec::None;
@@ -284,9 +284,9 @@ ntj::doctor::Section build_doctor_section(const std::vector<DoctorPhone> &phones
 		s.notes.push_back({Level::Ok, compressed + " from a phone are about 10 Mbps at 1080p and 30 frames per second, "
 					      "at most 20 Mbps."});
 	if (any_full_ndi) {
-		s.notes.push_back({Level::Advice, "A phone on NDI is counted as full NDI, the app's default: it needs a gigabit "
-						  "cable and is too much for most Wi-Fi. With \"Full NDI\" turned off in the app it "
-						  "is about a tenth of that."});
+		s.notes.push_back({Level::Advice, "A phone on NDI is counted as full NDI: it needs a gigabit cable and is too much "
+						  "for most Wi-Fi. An app older than version 0.1.5 with \"Full NDI\" turned off "
+						  "needs about a tenth of that."});
 	}
 	add_ndi(s, ndi, any_ndi);
 	add_whip(s, whip);
