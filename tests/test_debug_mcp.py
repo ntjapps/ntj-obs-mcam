@@ -171,11 +171,14 @@ class RedactTest(unittest.TestCase):
 
     def test_every_case_of_the_cpp_test(self):
         source = os.path.join(ROOT, "tests", "doctor_unit_tests.cpp")
-        if not os.path.isfile(source):
-            self.skipTest("this plugin has no tests of the doctor's own")
+        text = ""
+        if os.path.isfile(source):
+            with open(source, encoding="utf-8") as f:
+                text = f.read()
+        if "CHECK_STR(redact(" not in text:
+            self.skipTest("the tests of the doctor's text functions are in ntj-obs-mcam")
         literal = r'"((?:[^"\\]|\\.)*)"'
-        with open(source, encoding="utf-8") as f:
-            found = re.findall(r"CHECK_STR\(redact\(%s\), %s\);" % (literal, literal), f.read())
+        found = re.findall(r"CHECK_STR\(redact\(%s\), %s\);" % (literal, literal), text)
         self.assertGreater(len(found), 20)
         for given, expected in found:
             given, expected = (json.loads('"%s"' % x.replace("\\'", "'")) for x in (given, expected))
@@ -456,7 +459,7 @@ class ToolTest(Base):
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 3, "method": "ping"},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "obs_log_lines"}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "obs_log_lines", "arguments": {"plugin": "mcam"}}},
             {"jsonrpc": "2.0", "id": 5, "method": "resources/list"},
             {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "nothing"}},
             [1],
